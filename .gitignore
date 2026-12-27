@@ -1,0 +1,29 @@
+# Служебные папки Unity
+Library/
+Temp/
+Obj/
+Build/
+Builds/
+Logs/
+UserSettings/
+MemoryCaptures/
+
+# Собранная игра (результат File → Build)
+*.app/
+
+# IDE
+.vs/
+.idea/
+*.user
+
+# Прочие служебные файлы Unity
+*.pidb.meta
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Система
+.DS_Store

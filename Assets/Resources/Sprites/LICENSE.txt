@@ -1,0 +1,4 @@
+Спрайты героев, монстров, пола, стен, золота и предметов взяты из набора тайлов
+Dungeon Crawl Stone Soup (https://github.com/crawl/crawl) — общественное достояние (CC0),
+часть происходит из набора RLTiles (http://rltiles.sf.net).
+card.png и car.png нарисованы для этого проекта.
