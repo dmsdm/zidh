@@ -170,6 +170,7 @@ namespace Zombies {
             }
         }
         private int playerCount = 2;
+        private Difficulty difficulty = Difficulty.Normal;
         private int seed = (int)System.DateTime.Now.Ticks & 0x7fffffff;
 
         private static readonly Color FloorColor = new Color(0.85f, 0.8f, 0.7f);
@@ -234,7 +235,7 @@ namespace Zombies {
             monsterTokens.Clear();
             cardTokens.Clear();
             lootTokens.Clear();
-            engine = new GameEngine(playerCount, seed++);
+            engine = new GameEngine(playerCount, seed++, difficulty);
             BuildScenery(engine.board);
             screen = GameScreen.Game;
             paused = false;
@@ -612,7 +613,7 @@ namespace Zombies {
         // ---------- Меню, пауза, справка ----------
 
         private void DrawMenu() {
-            CenterBox(620, 560, () => {
+            CenterBox(640, 680, () => {
                 GUILayout.Label("ЗОМБИ В ДОМЕ", titleStyle);
                 GUILayout.Label("Настольная игра для 2–5 игроков за одним компьютером", subtitleStyle);
                 GUILayout.Space(16);
@@ -626,6 +627,14 @@ namespace Zombies {
                     if (GUILayout.Toggle(playerCount == n, n.ToString(), toggleStyle)) playerCount = n;
                 }
                 GUILayout.EndHorizontal();
+                GUILayout.Space(12);
+                GUILayout.Label("<b>Сложность:</b>", labelStyle);
+                GUILayout.BeginHorizontal();
+                foreach (DifficultyDef level in DifficultyDef.All) {
+                    if (GUILayout.Toggle(difficulty == level.id, level.name, toggleStyle)) difficulty = level.id;
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.Label(DifficultyDef.Get(difficulty).description, subtitleStyle);
                 GUILayout.Space(12);
                 if (GUILayout.Button("Начать игру", menuButtonStyle)) StartGame();
                 if (GUILayout.Button("Как играть", menuButtonStyle)) showHelp = true;
@@ -689,6 +698,7 @@ namespace Zombies {
             if (e.phase == Phase.ZombieChoose || e.phase == Phase.ZombieMove) who += " — за монстров";
             else if (e.activeHero != null) who += " — " + e.activeHero.def.name;
             GUILayout.Label("<b>Раунд " + e.round + "</b> · ходит " + who, labelStyle);
+            GUILayout.Label("Сложность: " + e.level.name, hintStyle);
             GUILayout.Space(2);
         }
 

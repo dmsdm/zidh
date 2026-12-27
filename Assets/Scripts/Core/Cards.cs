@@ -137,13 +137,77 @@ namespace Zombies {
         };
     }
 
+    public enum Difficulty {
+        Easy,
+        Normal,
+        Hard
+    }
+
+    /// <summary>
+    /// Уровень сложности: меняет только состав колоды, запас жизней и частоту
+    /// секторов вертушки в бою. Сами правила остаются настольными.
+    /// </summary>
+    public class DifficultyDef {
+        public readonly Difficulty id;
+        public readonly string name;
+        public readonly string description;
+        public readonly int livesBonus;
+        /// <summary>Веса секторов вертушки в бою (по индексу Sector).</summary>
+        public readonly int[] sectorWeight = new int[4];
+        public readonly int zombies;
+        public readonly int dogs;
+        public readonly int spiders;
+        public readonly int medkits;
+
+        private DifficultyDef(Difficulty id, string name, string description, int livesBonus, int escape, int bite,
+            int melee, int ranged, int zombies, int dogs, int spiders, int medkits) {
+            this.id = id;
+            this.name = name;
+            this.description = description;
+            this.livesBonus = livesBonus;
+            sectorWeight[(int)Sector.Escape] = escape;
+            sectorWeight[(int)Sector.Bite] = bite;
+            sectorWeight[(int)Sector.Melee] = melee;
+            sectorWeight[(int)Sector.Ranged] = ranged;
+            this.zombies = zombies;
+            this.dogs = dogs;
+            this.spiders = spiders;
+            this.medkits = medkits;
+        }
+
+        public static readonly DifficultyDef[] All = {
+            new DifficultyDef(Difficulty.Easy, "Лёгкий",
+                "+1 жизнь каждому · укус на вертушке реже (20%) · монстров меньше, аптечек больше",
+                1, 2, 1, 1, 1, 6, 3, 2, 8),
+            new DifficultyDef(Difficulty.Normal, "Обычный",
+                "По правилам настольной игры · секторы вертушки равновероятны (по 25%)",
+                0, 1, 1, 1, 1, 9, 4, 3, 6),
+            new DifficultyDef(Difficulty.Hard, "Сложный",
+                "Укус на вертушке чаще (40%) · монстров больше, аптечек меньше",
+                0, 1, 2, 1, 1, 11, 5, 4, 4),
+        };
+
+        public int Monsters {
+            get { return zombies + dogs + spiders + 1; }
+        }
+
+        public static DifficultyDef Get(Difficulty difficulty) {
+            return All[(int)difficulty];
+        }
+    }
+
     public static class Deck {
-        /// <summary>Карточки для партии на playerCount игроков (без запасных персонажов сверх числа игроков).</summary>
         public static List<Card> Build(int playerCount) {
+            return Build(playerCount, Difficulty.Normal);
+        }
+
+        /// <summary>Карточки для партии на playerCount игроков (без запасных персонажов сверх числа игроков).</summary>
+        public static List<Card> Build(int playerCount, Difficulty difficulty) {
+            DifficultyDef level = DifficultyDef.Get(difficulty);
             var cards = new List<Card>();
-            Add(cards, CardKind.Zombie, 9);
-            Add(cards, CardKind.Dog, 4);
-            Add(cards, CardKind.Spider, 3);
+            Add(cards, CardKind.Zombie, level.zombies);
+            Add(cards, CardKind.Dog, level.dogs);
+            Add(cards, CardKind.Spider, level.spiders);
             Add(cards, CardKind.Boss, 1);
             Add(cards, CardKind.Knife, 2);
             Add(cards, CardKind.Axe, 1);
@@ -153,7 +217,7 @@ namespace Zombies {
             Add(cards, CardKind.MachineGun, 2);
             Add(cards, CardKind.Grenade, 1);
             Add(cards, CardKind.RocketLauncher, 1);
-            Add(cards, CardKind.Medkit, 6);
+            Add(cards, CardKind.Medkit, level.medkits);
             Add(cards, CardKind.Boards, 8);
             Add(cards, CardKind.Canister, 1);
             Add(cards, CardKind.Key, 1);

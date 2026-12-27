@@ -99,6 +99,7 @@ namespace Zombies {
         public readonly List<Player> players = new List<Player>();
         public readonly List<Monster> monsters = new List<Monster>();
         public readonly List<string> log = new List<string>();
+        public readonly DifficultyDef level;
 
         public Phase phase;
         public Player current;
@@ -114,11 +115,18 @@ namespace Zombies {
         private int zombieIndex;
         private bool isMonsterTurn;
 
-        public GameEngine(int playerCount, int seed) : this(playerCount, seed, new Board()) {
+        public GameEngine(int playerCount, int seed) : this(playerCount, seed, Difficulty.Normal, new Board()) {
         }
 
-        public GameEngine(int playerCount, int seed, Board board) {
+        public GameEngine(int playerCount, int seed, Board board) : this(playerCount, seed, Difficulty.Normal, board) {
+        }
+
+        public GameEngine(int playerCount, int seed, Difficulty difficulty) : this(playerCount, seed, difficulty, new Board()) {
+        }
+
+        public GameEngine(int playerCount, int seed, Difficulty difficulty, Board board) {
             this.board = board;
+            level = DifficultyDef.Get(difficulty);
             rng = new Random(seed);
             phase = Phase.Roll;
             round = 1;
@@ -129,6 +137,7 @@ namespace Zombies {
             for (int i = 0; i < playerCount; i++) {
                 var player = new Player(i);
                 Hero hero = new Hero(defs[i], player);
+                hero.lives += level.livesBonus;
                 if (hero.def.startingWeapon.HasValue) hero.items.Add(new Card(hero.def.startingWeapon.Value));
                 hero.cell = board.startCell;
                 hero.cell.heroes.Add(hero);
@@ -137,7 +146,7 @@ namespace Zombies {
             }
 
             // Карточки раскладываются рубашкой вверх на случайные клетки дома.
-            var cards = Deck.Build(playerCount);
+            var cards = Deck.Build(playerCount, difficulty);
             Deck.Shuffle(cards, rng);
             var cells = board.houseCells.ToList();
             Deck.Shuffle(cells, rng);
@@ -184,6 +193,18 @@ namespace Zombies {
             activeHero = hero;
             phase = Phase.Roll;
             Log(current.name + " ходит за " + hero.def.name);
+        }
+
+        /// <summary>Сектор вертушки в бою — с весами, зависящими от сложности.</summary>
+        public Sector RollSector() {
+            int total = 0;
+            foreach (int weight in level.sectorWeight) total += weight;
+            int roll = rng.Next(total);
+            for (int sector = 0; sector < 4; sector++) {
+                roll -= level.sectorWeight[sector];
+                if (roll < 0) return (Sector)sector;
+            }
+            return Sector.Escape;
         }
 
         /// <summary>Крутит вертушку в начале хода: выпавшее число — количество шагов.</summary>
@@ -295,7 +316,7 @@ namespace Zombies {
             if (phase != Phase.Battle || battle == null) return;
             Hero hero = battle.hero;
             lastRoll = Roll();
-            lastSector = (Sector)rng.Next(4);
+            lastSector = RollSector();
             switch (lastSector) {
                 case Sector.Escape:
                     if (EscapeReachable().Count == 0) {
