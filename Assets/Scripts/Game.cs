@@ -79,10 +79,13 @@ namespace Zombies {
             public Rect rect;
             public System.Action action;
             public Cell cell;
+            public bool defaultFocus;
+            public bool primaryPanel;
         }
 
         private readonly List<FocusItem> focusItems = new List<FocusItem>();
         private string focusedId;
+        private string focusContext;
         private bool remoteMode;
         private float nextRepeatTime;
         private int lastDirX, lastDirY;
@@ -418,6 +421,14 @@ namespace Zombies {
                 if (item != null) {
                     remoteMode = true;
                     item.action();
+                    // После кнопки панели, если наступила фаза движения героя — сразу фокус на его клетку на поле.
+                    if (item.cell == null && screen == GameScreen.Game && !paused && !showHelp && engine != null &&
+                        (engine.phase == Phase.Move || engine.phase == Phase.ChooseHero)) {
+                        Cell home = engine.activeHero != null ? engine.activeHero.cell
+                            : engine.current.heroes.FirstOrDefault(h => h.alive)?.cell;
+                        FocusItem cellItem = home != null ? focusItems.FirstOrDefault(i => i.cell == home) : null;
+                        if (cellItem != null) focusedId = cellItem.id;
+                    }
                 }
                 return;
             }
@@ -445,13 +456,20 @@ namespace Zombies {
         }
 
         private void EnsureValidFocus() {
+            string context = screen == GameScreen.Menu ? (showHelp ? "menu-help" : "menu")
+                : paused ? "pause" : showHelp ? "game-help" : "game";
+            if (focusContext != context) {
+                focusContext = context;
+                focusedId = null;
+            }
             if (focusItems.Count == 0) return;
             if (FindFocused() != null) return;
             FocusItem preferred = null;
             if (engine != null && screen == GameScreen.Game && !paused && !showHelp && engine.activeHero != null) {
                 preferred = focusItems.FirstOrDefault(i => i.cell == engine.activeHero.cell);
             }
-            focusedId = (preferred ?? focusItems[0]).id;
+            preferred = preferred ?? focusItems.FirstOrDefault(i => i.defaultFocus) ?? focusItems[0];
+            focusedId = preferred.id;
         }
 
         private void MoveFocus(Vector2 dir) {
@@ -476,20 +494,21 @@ namespace Zombies {
             if (best != null) focusedId = best.id;
         }
 
-        private void RegisterFocus(Rect localRect, string id, System.Action action, Cell cell = null) {
-            Vector2 min = GUI.matrix.MultiplyPoint3x4(new Vector3(localRect.xMin, localRect.yMin));
-            Vector2 max = GUI.matrix.MultiplyPoint3x4(new Vector3(localRect.xMax, localRect.yMax));
-            float scale = UiScale;
-            var rect = new Rect(Mathf.Min(min.x, max.x) / scale, Mathf.Min(min.y, max.y) / scale,
-                Mathf.Abs(max.x - min.x) / scale, Mathf.Abs(max.y - min.y) / scale);
-            focusItems.Add(new FocusItem { id = id, rect = rect, action = action, cell = cell });
+        private void AddFocusItem(Rect localRect, string id, System.Action action, bool defaultFocus = false, bool primaryPanel = false) {
+            // Позиция в GUI-координатах (начало слева сверху, Y вниз); рамка рисуется локально у самой кнопки.
+            Vector2 p0 = GUIUtility.GUIToScreenPoint(new Vector2(localRect.xMin, localRect.yMin));
+            Vector2 p1 = GUIUtility.GUIToScreenPoint(new Vector2(localRect.xMax, localRect.yMax));
+            var rect = new Rect(Mathf.Min(p0.x, p1.x), Mathf.Min(p0.y, p1.y),
+                Mathf.Abs(p1.x - p0.x), Mathf.Abs(p1.y - p0.y));
+            focusItems.Add(new FocusItem { id = id, rect = rect, action = action, defaultFocus = defaultFocus, primaryPanel = primaryPanel });
+            if (remoteMode && focusedId == id) DrawLocalOutline(localRect);
         }
 
-        private bool FocusButton(string text, GUIStyle style, System.Action action, bool focusable = true) {
+        private bool FocusButton(string text, GUIStyle style, System.Action action, bool focusable = true, bool defaultFocus = false, bool primaryPanel = false) {
             bool clicked = GUILayout.Button(text, style);
             if (focusable) {
                 string id = "b" + focusCounter++;
-                RegisterFocus(GUILayoutUtility.GetLastRect(), id, action);
+                AddFocusItem(GUILayoutUtility.GetLastRect(), id, action, defaultFocus, primaryPanel);
             }
             return clicked;
         }
@@ -497,49 +516,97 @@ namespace Zombies {
         private bool FocusToggle(bool value, string text, GUIStyle style, System.Action<bool> onChange) {
             bool next = GUILayout.Toggle(value, text, style);
             string id = "t" + focusCounter++;
-            RegisterFocus(GUILayoutUtility.GetLastRect(), id, () => onChange(!value));
+            AddFocusItem(GUILayoutUtility.GetLastRect(), id, () => onChange(!value));
             return next;
+        }
+
+        private void ConfirmBoardCell(Cell target) {
+            GameEngine e = engine;
+            bool actionable = false;
+            if (e != null && !paused && !showHelp && !spinning) {
+                switch (e.phase) {
+                    case Phase.ChooseHero:
+                        actionable = target.heroes.Count > 0 && target.heroes[0].owner == e.current;
+                        break;
+                    case Phase.Move:
+                        actionable = e.Reachable(e.activeHero).ContainsKey(target) ||
+                            (target.heroes.Count > 0 && target.heroes[0] != e.activeHero &&
+                             e.board.AreAdjacent(target, e.activeHero.cell));
+                        break;
+                    case Phase.BattleEscape:
+                        actionable = e.EscapeReachable().ContainsKey(target);
+                        break;
+                }
+            }
+            if (actionable) {
+                CellClicked(target);
+                ShowFromLog();
+            } else {
+                // По полю в этой фазе ходить некуда — переносим фокус на кнопки (к вертушке).
+                FocusPanelControls();
+            }
+        }
+
+        private void FocusPanelControls() {
+            FocusItem button = focusItems.FirstOrDefault(i => i.cell == null && i.primaryPanel)
+                ?? focusItems.FirstOrDefault(i => i.cell == null);
+            if (button != null) focusedId = button.id;
         }
 
         private void RegisterBoardFocus() {
             Camera camera = GetComponent<Camera>();
-            float scale = UiScale;
             foreach (Cell cell in engine.board.cells) {
                 Vector3 bottomLeft = camera.WorldToScreenPoint(new Vector3(cell.x - 0.5f, cell.y - 0.5f, 0f));
                 Vector3 topRight = camera.WorldToScreenPoint(new Vector3(cell.x + 0.5f, cell.y + 0.5f, 0f));
-                float x = Mathf.Min(bottomLeft.x, topRight.x) / scale;
-                float top = (Screen.height - Mathf.Max(bottomLeft.y, topRight.y)) / scale;
-                float w = Mathf.Abs(topRight.x - bottomLeft.x) / scale;
-                float h = Mathf.Abs(topRight.y - bottomLeft.y) / scale;
+                float x = Mathf.Min(bottomLeft.x, topRight.x);
+                float topEdge = Mathf.Max(bottomLeft.y, topRight.y);
+                // Как и у кнопок: начало координат слева сверху, ось Y направлена вниз.
+                float y = Screen.height - topEdge;
+                float w = Mathf.Abs(topRight.x - bottomLeft.x);
+                float h = Mathf.Abs(topRight.y - bottomLeft.y);
                 Cell target = cell;
                 focusItems.Add(new FocusItem {
                     id = "cell:" + cell.x + ":" + cell.y,
-                    rect = new Rect(x, top, w, h),
-                    action = () => { CellClicked(target); ShowFromLog(); },
+                    rect = new Rect(x, y, w, h),
+                    action = () => ConfirmBoardCell(target),
                     cell = target
                 });
             }
         }
 
-        private void DrawFocusOutline() {
-            if (!remoteMode) return;
-            EnsureValidFocus();
-            FocusItem item = FindFocused();
-            if (item == null) return;
+        private void EnsureFocusPixel() {
             if (focusPixel == null) {
                 focusPixel = new Texture2D(1, 1);
                 focusPixel.SetPixel(0, 0, Color.white);
                 focusPixel.Apply();
             }
+        }
+
+        private void DrawBars(Rect r) {
+            EnsureFocusPixel();
             Color previous = GUI.color;
             GUI.color = new Color(1f, 0.85f, 0.2f, Mathf.PingPong(Time.unscaledTime * 2f, 0.4f) + 0.6f);
-            Rect r = item.rect;
             const float t = 3f;
             GUI.DrawTexture(new Rect(r.xMin - t, r.yMin - t, r.width + 2 * t, t), focusPixel);
             GUI.DrawTexture(new Rect(r.xMin - t, r.yMax, r.width + 2 * t, t), focusPixel);
             GUI.DrawTexture(new Rect(r.xMin - t, r.yMin, t, r.height), focusPixel);
             GUI.DrawTexture(new Rect(r.xMax, r.yMin, t, r.height), focusPixel);
             GUI.color = previous;
+        }
+
+        private void DrawLocalOutline(Rect localRect) {
+            DrawBars(localRect);
+        }
+
+        private void DrawFocusOutline() {
+            if (!remoteMode) return;
+            EnsureValidFocus();
+            FocusItem item = FindFocused();
+            if (item == null || item.cell == null) return;
+            // Прямоугольник клетки в пикселях с началом сверху → виртуальные координаты OnGUI (начало сверху).
+            float scale = UiScale;
+            Rect r = item.rect;
+            DrawBars(new Rect(r.x / scale, r.y / scale, r.width / scale, r.height / scale));
         }
 
         // ---------- Фишки ----------
@@ -785,7 +852,7 @@ namespace Zombies {
                 GUILayout.EndHorizontal();
                 GUILayout.Label(DifficultyDef.Get(difficulty).description, subtitleStyle);
                 GUILayout.Space(12);
-                if (FocusButton("Начать игру", menuButtonStyle, StartGame)) StartGame();
+                if (FocusButton("Начать игру", menuButtonStyle, StartGame, true, true)) StartGame();
                 if (FocusButton("Как играть", menuButtonStyle, () => showHelp = true)) showHelp = true;
                 if (FocusButton("Выход", menuButtonStyle, Quit)) Quit();
             });
@@ -799,7 +866,7 @@ namespace Zombies {
             CenterBox(360, 340, () => {
                 GUILayout.Label("Пауза", titleStyle);
                 GUILayout.Space(8);
-                if (FocusButton("Продолжить", menuButtonStyle, () => paused = false)) paused = false;
+                if (FocusButton("Продолжить", menuButtonStyle, () => paused = false, true, true)) paused = false;
                 if (FocusButton("Как играть", menuButtonStyle, () => showHelp = true)) showHelp = true;
                 if (FocusButton("Новая партия", menuButtonStyle, StartGame)) StartGame();
                 if (FocusButton("В главное меню", menuButtonStyle, () => screen = GameScreen.Menu)) screen = GameScreen.Menu;
@@ -843,7 +910,7 @@ namespace Zombies {
             "<b>Победа</b> — уехать с ключом и канистрой. Можно дождаться друзей, а можно уехать одному.\n" +
             "Пробел — крутить вертушку, Esc — пауза.\n" +
             "<b>Пульт и клавиатура (Android TV).</b> Стрелки на пульте — жёлтая рамка ходит по клеткам и кнопкам, " +
-            "OK / Enter — выбрать клетку или нажать кнопку, Back (Esc) — назад или пауза.";
+            "OK / Enter — выбрать клетку или нажать кнопку (OK по полю вне фазы хода переносит фокус к «Крутить вертушку»), Back (Esc) — назад или пауза.";
 
         // ---------- Панель игры ----------
 
@@ -945,7 +1012,7 @@ namespace Zombies {
             Hero hero = e.activeHero;
             switch (e.phase) {
                 case Phase.Roll:
-                    if (hero != null && FocusButton("Крутить вертушку", buttonStyle, SpinAction)) SpinAction();
+                    if (hero != null && FocusButton("Крутить вертушку", buttonStyle, SpinAction, true, false, true)) SpinAction();
                     break;
                 case Phase.Move:
                     if (FocusButton("Остаться на месте", buttonStyle, () => { e.Stay(); ShowFromLog(); })) { e.Stay(); ShowFromLog(); }
@@ -965,7 +1032,7 @@ namespace Zombies {
                     GUILayout.Label(hero.lives + " из " + hero.def.lives, labelStyle);
                     GUILayout.EndHorizontal();
                     GUILayout.Space(4);
-                    if (FocusButton("Крутить вертушку", buttonStyle, SpinAction)) SpinAction();
+                    if (FocusButton("Крутить вертушку", buttonStyle, SpinAction, true, false, true)) SpinAction();
                     if (hero.Has(CardKind.Grenade) && e.battle.monster.kind != CardKind.Boss) {
                         if (FocusButton("Бросаю гранату!", buttonStyle, () => { e.UseGrenade(); ShowFromLog(); })) { e.UseGrenade(); ShowFromLog(); }
                     }
