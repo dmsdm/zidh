@@ -44,23 +44,73 @@ namespace Tests {
             Assert.AreEqual(Phase.Battle, engine.phase);
         }
 
-        private void PlaceMonsterNextTo(Monster monster, Hero hero) {
-            monster.cell.monster = null;
-            foreach (Side side in System.Enum.GetValues(typeof(Side))) {
-                Cell next = engine.board.Neighbour(hero.cell, side);
-                if (next != null && hero.cell.openings[(int)side] != Opening.Wall && !next.HasClosedCard && next.monster == null) {
-                    monster.cell = next;
-                    next.monster = monster;
-                    return;
+        [Test]
+        public void MonstersMoveAndChaseHeroesWithoutDeadPlayers() {
+            ClearCards();
+            Cell start = engine.board.startCell;
+            Cell spawn = engine.board.cells.First(c =>
+                c != start && !c.isOutdoor && c.openings.All(o => o != Opening.Wall) && c.monster == null);
+            var monster = new Monster(CardKind.Zombie);
+            monster.cell = spawn;
+            spawn.monster = monster;
+            engine.monsters.Add(monster);
+
+            bool battleStarted = false;
+            int guard = 0;
+            while (guard++ < 50 && !battleStarted) {
+                Assert.IsTrue(engine.players.All(p => p.IsAlive), "никто из игроков ещё не выбывал");
+                if (engine.phase == Phase.Roll) {
+                    engine.Spin();
+                    engine.Stay();
+                } else if (engine.phase == Phase.Battle) {
+                    battleStarted = true;
+                } else if (engine.phase == Phase.BattleEscape) {
+                    engine.EscapeTo(engine.EscapeReachable().Keys.First());
                 }
             }
-            Assert.Fail("Нет свободной клетки рядом с героем");
+            Assert.IsTrue(battleStarted, "монстр должен преследовать и атаковать героя ещё до выбытия игроков");
+        }
+
+        [Test]
+        public void BoardedOpeningCostsMonsterExtraSteps() {
+            ClearCards();
+            Side doorSide = Side.North;
+            Cell from = engine.board.cells.First(c => {
+                for (int s = 0; s < 4; s++) {
+                    Cell n = engine.board.Neighbour(c, (Side)s);
+                    if ((c.openings[s] == Opening.Door || c.openings[s] == Opening.Window) &&
+                        n != null && !n.HasClosedCard && n.monster == null) {
+                        doorSide = (Side)s;
+                        return true;
+                    }
+                }
+                return false;
+            });
+            Cell to = engine.board.Neighbour(from, doorSide);
+            foreach (Side s in System.Enum.GetValues(typeof(Side))) {
+                Cell n = engine.board.Neighbour(from, s);
+                if (n != null) { n.card = null; n.monster = null; }
+            }
+            var monster = new Monster(CardKind.Zombie);
+            monster.cell = from;
+            from.monster = monster;
+            engine.board.SetBoarded(from, doorSide, true);
+
+            engine.lastRoll = 3; // зомби: 3 − 1 = 2 шага — сквозь доски не пройти
+            Assert.IsFalse(engine.MonsterReachable(monster).ContainsKey(to));
+
+            engine.lastRoll = 4; // зомби: 4 − 1 = 3 шага — ровно хватает на вырывание досок
+            Assert.IsTrue(engine.MonsterReachable(monster).ContainsKey(to));
         }
 
         [Test]
         public void SetupDealsCardsAndHeroes() {
             Assert.AreEqual(2, engine.players.Count);
-            Assert.AreEqual(Deck.Build(2).Count, engine.board.houseCells.Count(c => c.card != null));
+            Assert.AreEqual(Deck.Build(2).Count, engine.board.cells.Count(c => c.card != null));
+            Assert.Greater(engine.board.houseCells.Count(c => c.card != null), 0, "карточки должны быть в доме");
+            Assert.Greater(engine.board.cells.Count(c => c.isOutdoor && c.card != null), 0, "карточки должны быть снаружи");
+            Assert.IsNull(engine.board.startCell.card);
+            Assert.IsNull(engine.board.carCell.card);
             Assert.AreEqual(2, engine.players.SelectMany(p => p.heroes).Count());
             foreach (Hero hero in engine.players.SelectMany(p => p.heroes).Where(h => h.def.startingWeapon.HasValue)) {
                 Assert.IsTrue(hero.Has(hero.def.startingWeapon.Value), hero.def.name + " должен начать со своим оружием");
@@ -144,64 +194,38 @@ namespace Tests {
                 if (engine.phase == Phase.Battle) {
                     engine.BattleSpin();
                 } else if (engine.phase == Phase.BattleEscape) {
-                    // Убежать можно только обратно на старт; после побега ход у игрока 1.
                     engine.EscapeTo(engine.EscapeReachable().Keys.First());
-                    Assert.AreEqual(engine.players[1], engine.current);
+                } else if (engine.phase == Phase.Roll) {
                     engine.Spin();
                     engine.Stay();
-                    Assert.AreEqual(engine.players[0], engine.current);
-                    engine.Spin();
-                    engine.lastRoll = 1;
-                    engine.MoveHeroTo(engine.board[3, 1]);
-                    Assert.AreEqual(Phase.Battle, engine.phase, "монстр остаётся на клетке");
                 } else {
                     Assert.Fail("Неожиданная фаза " + engine.phase);
                 }
             }
             Assert.IsTrue(guard < 1000, "бой не закончился");
             Assert.IsFalse(Hero0.alive);
-            Assert.IsTrue(engine.board[3, 1].loot.Any(c => c.kind == CardKind.Key), "вещи остаются под охраной монстра");
+            Assert.IsTrue(engine.board.cells.Any(c => c.loot.Any(l => l.kind == CardKind.Key)), "вещи остаются под охраной монстра");
             Assert.IsFalse(engine.players[0].IsAlive);
             Assert.AreEqual(engine.players[1], engine.current);
 
-            // После хода последнего выжившего ходят монстры.
-            engine.Spin();
-            engine.Stay();
-            Assert.AreEqual(Phase.ZombieChoose, engine.phase);
-            Assert.AreEqual(engine.players[0], engine.current);
-            Assert.AreEqual(1, engine.AvailableMonsters().Count);
-
-            Monster monster = engine.monsters[0];
-            engine.SelectMonster(monster);
-            Assert.AreEqual(Phase.ZombieMove, engine.phase);
-            engine.lastRoll = 2; // зомби ходит на 1 клетку
-            Assert.IsTrue(engine.MonsterReachable(monster).ContainsKey(engine.board.startCell));
-            engine.MoveMonsterTo(engine.board.startCell);
-            Assert.AreEqual(Phase.Battle, engine.phase);
-            Assert.AreEqual(Hero1, engine.battle.hero);
-
-            // После побега героя ход монстра заканчивается — нападаем снова в следующем раунде.
+            // Монстры преследуют героев и в итоге побеждают.
             Hero1.lives = 1;
             guard = 0;
-            while (Hero1.alive && guard++ < 1000) {
+            while (engine.phase != Phase.GameOver && guard++ < 2000) {
                 if (engine.phase == Phase.Roll) {
                     engine.Spin();
                     engine.Stay();
-                    Assert.AreEqual(Phase.ZombieChoose, engine.phase);
-                    PlaceMonsterNextTo(monster, Hero1);
-                    engine.SelectMonster(monster);
-                    engine.lastRoll = 2;
-                    Assert.AreEqual(Phase.ZombieMove, engine.phase, "монстр должен дотянуться до героя за 1 шаг");
-                    engine.MoveMonsterTo(Hero1.cell);
-                    Assert.AreEqual(Hero1, engine.battle.hero);
+                } else if (engine.phase == Phase.ChooseHero) {
+                    engine.ChooseHero(engine.current.heroes.First(h => h.alive));
+                } else if (engine.phase == Phase.Battle) {
+                    engine.BattleSpin();
                 } else if (engine.phase == Phase.BattleEscape) {
                     engine.EscapeTo(engine.EscapeReachable().Keys.First());
-                    Assert.AreEqual(Phase.Roll, engine.phase);
                 } else {
-                    engine.BattleSpin();
+                    Assert.Fail("Неожиданная фаза " + engine.phase);
                 }
             }
-            Assert.IsTrue(guard < 1000, "герой так и не погиб");
+            Assert.IsTrue(guard < 2000, "монстры так и не победили");
             Assert.IsFalse(Hero1.alive);
             Assert.AreEqual(Phase.GameOver, engine.phase);
             StringAssert.Contains("Монстры победили", engine.gameOverText);

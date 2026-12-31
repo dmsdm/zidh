@@ -72,6 +72,22 @@ namespace Zombies {
         }
         private Cell hoveredCell;
         private int logCount;
+
+        // ---------- Управление с пульта и с клавиатуры ----------
+        private class FocusItem {
+            public string id;
+            public Rect rect;
+            public System.Action action;
+            public Cell cell;
+        }
+
+        private readonly List<FocusItem> focusItems = new List<FocusItem>();
+        private string focusedId;
+        private bool remoteMode;
+        private float nextRepeatTime;
+        private int lastDirX, lastDirY;
+        private int focusCounter;
+        private Texture2D focusPixel;
         /// <summary>Пути до подсвеченных клеток — для предпросмотра маршрута.</summary>
         private Dictionary<Cell, Cell[]> highlightPaths;
 
@@ -243,6 +259,7 @@ namespace Zombies {
             tradePartner = null;
             spinning = false;
             logCount = 0;
+            focusedId = null;
             Show("steps", "Ходит " + engine.current.name, "Крутите вертушку");
         }
 
@@ -369,17 +386,160 @@ namespace Zombies {
                 }
             }
 
-            if (screen == GameScreen.Game) {
-                if (Input.GetKeyDown(KeyCode.Escape) && !showHelp) paused = !paused;
-                if (Input.GetKeyDown(KeyCode.Space) && !paused && !showHelp && CanSpin) SpinAction();
+            HandleRemoteInput();
+
+            // Какая клетка под курсором — для подсказки (мышь или фокус пульта).
+            FocusItem focused = FindFocused();
+            if (remoteMode && focused != null && focused.cell != null) {
+                hoveredCell = focused.cell;
+            } else {
+                RaycastHit hit;
+                Tile hovered = Physics.Raycast(camera.ScreenPointToRay(Input.mousePosition), out hit) ? hit.collider.GetComponent<Tile>() : null;
+                hoveredCell = hovered != null ? hovered.cell : null;
             }
 
-            // Какая клетка под курсором — для подсказки.
-            RaycastHit hit;
-            Tile hovered = Physics.Raycast(camera.ScreenPointToRay(Input.mousePosition), out hit) ? hit.collider.GetComponent<Tile>() : null;
-            hoveredCell = hovered != null ? hovered.cell : null;
-
             if (engine != null) SyncTokens();
+        }
+
+        private void HandleRemoteInput() {
+            if (Input.GetMouseButtonDown(0)) remoteMode = false;
+
+            if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.JoystickButton1)) {
+                if (showHelp) showHelp = false;
+                else if (screen == GameScreen.Game) paused = !paused;
+                return;
+            }
+            if (Input.GetKeyDown(KeyCode.Space) && screen == GameScreen.Game && !paused && !showHelp && CanSpin) {
+                SpinAction();
+            }
+
+            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.JoystickButton0)) {
+                FocusItem item = FindFocused();
+                if (item != null) {
+                    remoteMode = true;
+                    item.action();
+                }
+                return;
+            }
+
+            float ax = Input.GetAxisRaw("Horizontal");
+            float ay = Input.GetAxisRaw("Vertical");
+            int dx = (Input.GetKey(KeyCode.LeftArrow) || ax < -0.5f) ? -1 : (Input.GetKey(KeyCode.RightArrow) || ax > 0.5f) ? 1 : 0;
+            int dy = (Input.GetKey(KeyCode.UpArrow) || ay > 0.5f) ? -1 : (Input.GetKey(KeyCode.DownArrow) || ay < -0.5f) ? 1 : 0;
+            if (dx == 0 && dy == 0) {
+                lastDirX = lastDirY = 0;
+                return;
+            }
+            bool fresh = dx != lastDirX || dy != lastDirY;
+            lastDirX = dx;
+            lastDirY = dy;
+            if (fresh || Time.unscaledTime >= nextRepeatTime) {
+                remoteMode = true;
+                nextRepeatTime = Time.unscaledTime + (fresh ? 0.35f : 0.15f);
+                MoveFocus(new Vector2(dx, dy));
+            }
+        }
+
+        private FocusItem FindFocused() {
+            return focusItems.FirstOrDefault(i => i.id == focusedId);
+        }
+
+        private void EnsureValidFocus() {
+            if (focusItems.Count == 0) return;
+            if (FindFocused() != null) return;
+            FocusItem preferred = null;
+            if (engine != null && screen == GameScreen.Game && !paused && !showHelp && engine.activeHero != null) {
+                preferred = focusItems.FirstOrDefault(i => i.cell == engine.activeHero.cell);
+            }
+            focusedId = (preferred ?? focusItems[0]).id;
+        }
+
+        private void MoveFocus(Vector2 dir) {
+            if (focusItems.Count == 0) return;
+            EnsureValidFocus();
+            FocusItem from = FindFocused() ?? focusItems[0];
+            Vector2 center = from.rect.center;
+            FocusItem best = null;
+            float bestScore = float.MaxValue;
+            foreach (FocusItem item in focusItems) {
+                if (item == from) continue;
+                Vector2 delta = item.rect.center - center;
+                float forward = delta.x * dir.x + delta.y * dir.y;
+                if (forward <= 2f) continue;
+                float sideways = Mathf.Abs(delta.x * dir.y - delta.y * dir.x);
+                float score = forward + sideways * 2.5f;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = item;
+                }
+            }
+            if (best != null) focusedId = best.id;
+        }
+
+        private void RegisterFocus(Rect localRect, string id, System.Action action, Cell cell = null) {
+            Vector2 min = GUI.matrix.MultiplyPoint3x4(new Vector3(localRect.xMin, localRect.yMin));
+            Vector2 max = GUI.matrix.MultiplyPoint3x4(new Vector3(localRect.xMax, localRect.yMax));
+            float scale = UiScale;
+            var rect = new Rect(Mathf.Min(min.x, max.x) / scale, Mathf.Min(min.y, max.y) / scale,
+                Mathf.Abs(max.x - min.x) / scale, Mathf.Abs(max.y - min.y) / scale);
+            focusItems.Add(new FocusItem { id = id, rect = rect, action = action, cell = cell });
+        }
+
+        private bool FocusButton(string text, GUIStyle style, System.Action action, bool focusable = true) {
+            bool clicked = GUILayout.Button(text, style);
+            if (focusable) {
+                string id = "b" + focusCounter++;
+                RegisterFocus(GUILayoutUtility.GetLastRect(), id, action);
+            }
+            return clicked;
+        }
+
+        private bool FocusToggle(bool value, string text, GUIStyle style, System.Action<bool> onChange) {
+            bool next = GUILayout.Toggle(value, text, style);
+            string id = "t" + focusCounter++;
+            RegisterFocus(GUILayoutUtility.GetLastRect(), id, () => onChange(!value));
+            return next;
+        }
+
+        private void RegisterBoardFocus() {
+            Camera camera = GetComponent<Camera>();
+            float scale = UiScale;
+            foreach (Cell cell in engine.board.cells) {
+                Vector3 bottomLeft = camera.WorldToScreenPoint(new Vector3(cell.x - 0.5f, cell.y - 0.5f, 0f));
+                Vector3 topRight = camera.WorldToScreenPoint(new Vector3(cell.x + 0.5f, cell.y + 0.5f, 0f));
+                float x = Mathf.Min(bottomLeft.x, topRight.x) / scale;
+                float top = (Screen.height - Mathf.Max(bottomLeft.y, topRight.y)) / scale;
+                float w = Mathf.Abs(topRight.x - bottomLeft.x) / scale;
+                float h = Mathf.Abs(topRight.y - bottomLeft.y) / scale;
+                Cell target = cell;
+                focusItems.Add(new FocusItem {
+                    id = "cell:" + cell.x + ":" + cell.y,
+                    rect = new Rect(x, top, w, h),
+                    action = () => { CellClicked(target); ShowFromLog(); },
+                    cell = target
+                });
+            }
+        }
+
+        private void DrawFocusOutline() {
+            if (!remoteMode) return;
+            EnsureValidFocus();
+            FocusItem item = FindFocused();
+            if (item == null) return;
+            if (focusPixel == null) {
+                focusPixel = new Texture2D(1, 1);
+                focusPixel.SetPixel(0, 0, Color.white);
+                focusPixel.Apply();
+            }
+            Color previous = GUI.color;
+            GUI.color = new Color(1f, 0.85f, 0.2f, Mathf.PingPong(Time.unscaledTime * 2f, 0.4f) + 0.6f);
+            Rect r = item.rect;
+            const float t = 3f;
+            GUI.DrawTexture(new Rect(r.xMin - t, r.yMin - t, r.width + 2 * t, t), focusPixel);
+            GUI.DrawTexture(new Rect(r.xMin - t, r.yMax, r.width + 2 * t, t), focusPixel);
+            GUI.DrawTexture(new Rect(r.xMin - t, r.yMin, t, r.height), focusPixel);
+            GUI.DrawTexture(new Rect(r.xMax, r.yMin, t, r.height), focusPixel);
+            GUI.color = previous;
         }
 
         // ---------- Фишки ----------
@@ -482,20 +642,6 @@ namespace Zombies {
                         ShowFromLog();
                     }
                     break;
-                case Phase.ZombieChoose:
-                    if (cell.monster != null && e.AvailableMonsters().Contains(cell.monster)) {
-                        e.SelectMonster(cell.monster);
-                        int steps = System.Math.Max(0, e.lastRoll + cell.monster.stepBonus);
-                        StartSpin((Sector)(-1), "steps", cell.monster.name + ": " + steps, "Нажмите на голубую клетку");
-                        pendingIcon = Art.Texture(MonsterSprite(cell.monster.kind));
-                    }
-                    break;
-                case Phase.ZombieMove:
-                    if (e.MonsterReachable(e.activeMonster).ContainsKey(cell)) {
-                        e.MoveMonsterTo(cell);
-                        ShowFromLog();
-                    }
-                    break;
             }
         }
 
@@ -515,15 +661,11 @@ namespace Zombies {
             } else if (e.phase == Phase.BattleEscape) {
                 highlighted = new HashSet<Cell>(e.EscapeReachable().Keys);
                 highlight = EscapeColor;
-            } else if (e.phase == Phase.ZombieMove) {
-                highlighted = new HashSet<Cell>(e.MonsterReachable(e.activeMonster).Keys);
-                highlight = EscapeColor;
             }
             highlightCells = highlighted;
             highlightColor = highlight;
             highlightPaths = e.phase == Phase.Move ? e.Reachable(e.activeHero)
-                : e.phase == Phase.BattleEscape ? e.EscapeReachable()
-                : e.phase == Phase.ZombieMove ? e.MonsterReachable(e.activeMonster) : null;
+                : e.phase == Phase.BattleEscape ? e.EscapeReachable() : null;
             foreach (Tile tile in alignTiles.tiles) {
                 Cell cell = tile.cell;
                 Color color = FloorColor;
@@ -532,8 +674,7 @@ namespace Zombies {
                 if (cell.isCar) color = CarColor;
                 if (cell.HasClosedCard) color = CardColor;
                 if (highlighted != null && highlighted.Contains(cell)) {
-                    bool isTarget = e.phase == Phase.ZombieMove ? cell.heroes.Count > 0 : cell.monster != null;
-                    color = isTarget ? TargetColor : highlight;
+                    color = cell.monster != null ? TargetColor : highlight;
                 }
                 tile.SetColor(color);
                 Color tint = highlighted != null && highlighted.Contains(cell) ? highlight : Color.white;
@@ -570,11 +711,14 @@ namespace Zombies {
 
         private void OnGUI() {
             EnsureStyles();
+            focusItems.Clear();
+            focusCounter = 0;
             float scale = UiScale;
             // Всё рисуется в «виртуальных» координатах, потом увеличивается.
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
             if (screen == GameScreen.Menu) {
                 DrawMenu();
+                DrawFocusOutline();
                 return;
             }
             if (engine == null) return;
@@ -587,6 +731,7 @@ namespace Zombies {
             // Подписи под фигурками рисуются раньше панели: панель перекрывает те,
             // что у правого края поля, а внутри области панели их обрезало бы.
             if (!overlay) DrawBoardLabels(e);
+            if (!overlay) RegisterBoardFocus();
             GUI.Box(panel, GUIContent.none, boxStyle);
             areaWidth = panel.width - 24;
             GUILayout.BeginArea(new Rect(panel.x + 12, 10, areaWidth, panel.height - 20));
@@ -601,13 +746,15 @@ namespace Zombies {
             }
             GUILayout.FlexibleSpace();
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Меню", smallButtonStyle)) paused = !paused;
-            if (!overlay && GUILayout.Button(showLog ? "Скрыть журнал" : "Журнал", smallButtonStyle)) showLog = !showLog;
+            if (FocusButton("Меню", smallButtonStyle, () => paused = !paused, !overlay)) paused = !paused;
+            if (!overlay && FocusButton(showLog ? "Скрыть журнал" : "Журнал", smallButtonStyle, () => showLog = !showLog)) showLog = !showLog;
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
 
+            if (paused || showHelp) focusItems.Clear();
             if (paused) DrawPause();
             if (showHelp) DrawHelp();
+            DrawFocusOutline();
         }
 
         // ---------- Меню, пауза, справка ----------
@@ -624,34 +771,39 @@ namespace Zombies {
                 GUILayout.Label("<b>Игроков:</b>", labelStyle);
                 GUILayout.BeginHorizontal();
                 for (int n = 2; n <= HeroDef.All.Length; n++) {
-                    if (GUILayout.Toggle(playerCount == n, n.ToString(), toggleStyle)) playerCount = n;
+                    int count = n;
+                    if (FocusToggle(playerCount == count, count.ToString(), toggleStyle, v => playerCount = count)) playerCount = count;
                 }
                 GUILayout.EndHorizontal();
                 GUILayout.Space(12);
                 GUILayout.Label("<b>Сложность:</b>", labelStyle);
                 GUILayout.BeginHorizontal();
                 foreach (DifficultyDef level in DifficultyDef.All) {
-                    if (GUILayout.Toggle(difficulty == level.id, level.name, toggleStyle)) difficulty = level.id;
+                    DifficultyDef option = level;
+                    if (FocusToggle(difficulty == option.id, option.name, toggleStyle, v => difficulty = option.id)) difficulty = option.id;
                 }
                 GUILayout.EndHorizontal();
                 GUILayout.Label(DifficultyDef.Get(difficulty).description, subtitleStyle);
                 GUILayout.Space(12);
-                if (GUILayout.Button("Начать игру", menuButtonStyle)) StartGame();
-                if (GUILayout.Button("Как играть", menuButtonStyle)) showHelp = true;
-                if (GUILayout.Button("Выход", menuButtonStyle)) Quit();
+                if (FocusButton("Начать игру", menuButtonStyle, StartGame)) StartGame();
+                if (FocusButton("Как играть", menuButtonStyle, () => showHelp = true)) showHelp = true;
+                if (FocusButton("Выход", menuButtonStyle, Quit)) Quit();
             });
-            if (showHelp) DrawHelp();
+            if (showHelp) {
+                focusItems.Clear();
+                DrawHelp();
+            }
         }
 
         private void DrawPause() {
             CenterBox(360, 340, () => {
                 GUILayout.Label("Пауза", titleStyle);
                 GUILayout.Space(8);
-                if (GUILayout.Button("Продолжить", menuButtonStyle)) paused = false;
-                if (GUILayout.Button("Как играть", menuButtonStyle)) showHelp = true;
-                if (GUILayout.Button("Новая партия", menuButtonStyle)) StartGame();
-                if (GUILayout.Button("В главное меню", menuButtonStyle)) screen = GameScreen.Menu;
-                if (GUILayout.Button("Выход", menuButtonStyle)) Quit();
+                if (FocusButton("Продолжить", menuButtonStyle, () => paused = false)) paused = false;
+                if (FocusButton("Как играть", menuButtonStyle, () => showHelp = true)) showHelp = true;
+                if (FocusButton("Новая партия", menuButtonStyle, StartGame)) StartGame();
+                if (FocusButton("В главное меню", menuButtonStyle, () => screen = GameScreen.Menu)) screen = GameScreen.Menu;
+                if (FocusButton("Выход", menuButtonStyle, Quit)) Quit();
             });
         }
 
@@ -661,7 +813,7 @@ namespace Zombies {
                 GUILayout.Space(4);
                 GUILayout.Label(HelpText, labelStyle);
                 GUILayout.Space(8);
-                if (GUILayout.Button("Назад", menuButtonStyle)) showHelp = false;
+                if (FocusButton("Назад", menuButtonStyle, () => showHelp = false)) showHelp = false;
             });
         }
 
@@ -687,16 +839,17 @@ namespace Zombies {
             "<b>Взрывчатка</b> бьёт без вертушки: граната убивает любого, кроме Болотного ужаса — его берёт только гранатомёт.\n" +
             "<b>Вещи.</b> Аптечка +1 жизни (у Насти +2). Досками заколачивают окна и двери. Соседям вещи можно передавать.\n" +
             "<b>Герои.</b> Саша начинает с ножом, Надя — с пистолетом, у Бориса 5 жизней, Макс ходит на клетку дальше.\n" +
-            "<b>Погибший герой</b> не выбывает: его игрок ходит любым монстром. Зомби — на клетку медленнее, псы — быстрее.\n" +
+            "<b>Погибший герой</b> не выбывает: после ходов героев монстры сами идут к живым героям. Зомби — на клетку медленнее, псы — быстрее.\n" +
             "<b>Победа</b> — уехать с ключом и канистрой. Можно дождаться друзей, а можно уехать одному.\n" +
-            "Пробел — крутить вертушку, Esc — пауза.";
+            "Пробел — крутить вертушку, Esc — пауза.\n" +
+            "<b>Пульт и клавиатура (Android TV).</b> Стрелки на пульте — жёлтая рамка ходит по клеткам и кнопкам, " +
+            "OK / Enter — выбрать клетку или нажать кнопку, Back (Esc) — назад или пауза.";
 
         // ---------- Панель игры ----------
 
         private void DrawHeader(GameEngine e) {
             string who = e.current.name;
-            if (e.phase == Phase.ZombieChoose || e.phase == Phase.ZombieMove) who += " — за монстров";
-            else if (e.activeHero != null) who += " — " + e.activeHero.def.name;
+            if (e.activeHero != null) who += " — " + e.activeHero.def.name;
             GUILayout.Label("<b>Раунд " + e.round + "</b> · ходит " + who, labelStyle);
             GUILayout.Label("Сложность: " + e.level.name, hintStyle);
             GUILayout.Space(2);
@@ -751,8 +904,6 @@ namespace Zombies {
                 case Phase.Move: return "Нажмите на зелёную клетку";
                 case Phase.Battle: return "Бой! Крутите вертушку";
                 case Phase.BattleEscape: return "Нажмите на голубую клетку, чтобы убежать";
-                case Phase.ZombieChoose: return "Нажмите на поле на монстра, которым пойдёте";
-                case Phase.ZombieMove: return "Голубая клетка — куда идти, оранжевая — напасть на героя";
                 case Phase.GameOver: return "Партия окончена — нажмите «Меню», чтобы начать новую";
                 default: return "";
             }
@@ -794,10 +945,10 @@ namespace Zombies {
             Hero hero = e.activeHero;
             switch (e.phase) {
                 case Phase.Roll:
-                    if (hero != null && GUILayout.Button("Крутить вертушку", buttonStyle)) SpinAction();
+                    if (hero != null && FocusButton("Крутить вертушку", buttonStyle, SpinAction)) SpinAction();
                     break;
                 case Phase.Move:
-                    if (GUILayout.Button("Остаться на месте", buttonStyle)) e.Stay();
+                    if (FocusButton("Остаться на месте", buttonStyle, () => { e.Stay(); ShowFromLog(); })) { e.Stay(); ShowFromLog(); }
                     break;
                 case Phase.Battle:
                     GUILayout.Label("<b>Бой: " + hero.def.name + " против " + e.battle.monster.name + "</b>", labelStyle);
@@ -814,29 +965,13 @@ namespace Zombies {
                     GUILayout.Label(hero.lives + " из " + hero.def.lives, labelStyle);
                     GUILayout.EndHorizontal();
                     GUILayout.Space(4);
-                    if (GUILayout.Button("Крутить вертушку", buttonStyle)) SpinAction();
+                    if (FocusButton("Крутить вертушку", buttonStyle, SpinAction)) SpinAction();
                     if (hero.Has(CardKind.Grenade) && e.battle.monster.kind != CardKind.Boss) {
-                        if (GUILayout.Button("Бросаю гранату!", buttonStyle)) { e.UseGrenade(); ShowFromLog(); }
+                        if (FocusButton("Бросаю гранату!", buttonStyle, () => { e.UseGrenade(); ShowFromLog(); })) { e.UseGrenade(); ShowFromLog(); }
                     }
                     if (hero.Has(CardKind.RocketLauncher) && e.battle.monster.kind == CardKind.Boss) {
-                        if (GUILayout.Button("Применяю гранатомёт!", buttonStyle)) { e.UseRocketLauncher(); ShowFromLog(); }
+                        if (FocusButton("Применяю гранатомёт!", buttonStyle, () => { e.UseRocketLauncher(); ShowFromLog(); })) { e.UseRocketLauncher(); ShowFromLog(); }
                     }
-                    break;
-                case Phase.ZombieChoose:
-                    var groups = e.AvailableMonsters().GroupBy(m => m.name);
-                    if (!groups.Any()) {
-                        GUILayout.Label("В этом раунде все монстры уже ходили.", labelStyle);
-                    }
-                    foreach (var group in groups) {
-                        Monster first = group.First();
-                        string bonus = first.stepBonus > 0 ? " (шаг +1)" : first.stepBonus < 0 ? " (шаг −1)" : "";
-                        GUILayout.Label(group.Key + (group.Count() > 1 ? " ×" + group.Count() : "") + bonus, labelStyle);
-                    }
-                    if (GUILayout.Button("Пропустить ход", buttonStyle)) e.SkipZombie();
-                    break;
-                case Phase.ZombieMove:
-                    GUILayout.Label("<b>" + e.activeMonster.name + "</b>", labelStyle);
-                    if (GUILayout.Button("Пропустить ход", buttonStyle)) e.SkipZombie();
                     break;
             }
             if (e.IsHeroTurn && hero != null) DrawHeroActions(e, hero);
@@ -851,32 +986,34 @@ namespace Zombies {
             bool anyAction = hero.Has(CardKind.Medkit) || hero.Has(CardKind.Boards) ||
                 hero.cell.boarded.Any(b => b) || e.CanDriveAway(hero);
             if (anyAction) GUILayout.Space(4);
-            if (hero.Has(CardKind.Medkit) && GUILayout.Button("Аптечка: +" + hero.def.medkitBonus + " жизни", smallButtonStyle)) { e.UseMedkit(hero); ShowFromLog(); }
+            if (hero.Has(CardKind.Medkit) && FocusButton("Аптечка: +" + hero.def.medkitBonus + " жизни", smallButtonStyle, () => { e.UseMedkit(hero); ShowFromLog(); })) { e.UseMedkit(hero); ShowFromLog(); }
             for (int s = 0; s < 4; s++) {
                 var side = (Side)s;
                 string direction = DirectionName(side);
                 if (hero.cell.boarded[s]) {
-                    if (GUILayout.Button("Отодрать доски (" + direction + ")", smallButtonStyle)) { e.PryBoard(side); ShowFromLog(); }
+                    if (FocusButton("Отодрать доски (" + direction + ")", smallButtonStyle, () => { e.PryBoard(side); ShowFromLog(); })) { e.PryBoard(side); ShowFromLog(); }
                 } else if (hero.Has(CardKind.Boards) && e.CanBoard(hero, side)) {
-                    if (GUILayout.Button("Забить " + GameEngine.OpeningName(hero.cell.openings[s]) + " (" + direction + ")", smallButtonStyle)) { e.NailBoard(side); ShowFromLog(); }
+                    if (FocusButton("Забить " + GameEngine.OpeningName(hero.cell.openings[s]) + " (" + direction + ")", smallButtonStyle, () => { e.NailBoard(side); ShowFromLog(); })) { e.NailBoard(side); ShowFromLog(); }
                 }
             }
             if (e.CanDriveAway(hero)) {
-                if (GUILayout.Button("Уехать всем, кто у машины", buttonStyle)) e.DriveAway(false);
-                if (GUILayout.Button("Уехать одному, бросив остальных", buttonStyle)) e.DriveAway(true);
+                if (FocusButton("Уехать всем, кто у машины", buttonStyle, () => e.DriveAway(false))) e.DriveAway(false);
+                if (FocusButton("Уехать одному, бросив остальных", buttonStyle, () => e.DriveAway(true))) e.DriveAway(true);
             }
             if (tradePartner != null) {
                 GUILayout.Space(6);
                 GUILayout.Label("<b>Обмен с " + tradePartner.def.name + "</b>", labelStyle);
                 GUILayout.Label("Отдать (" + hero.def.name + " → " + tradePartner.def.name + "):", labelStyle);
                 foreach (Card card in hero.items.ToList()) {
-                    if (GUILayout.Button("→ " + card.Title, smallButtonStyle)) e.Give(hero, tradePartner, card);
+                    Card item = card;
+                    if (FocusButton("→ " + item.Title, smallButtonStyle, () => e.Give(hero, tradePartner, item))) e.Give(hero, tradePartner, item);
                 }
                 GUILayout.Label("Взять:", labelStyle);
                 foreach (Card card in tradePartner.items.ToList()) {
-                    if (GUILayout.Button("← " + card.Title, smallButtonStyle)) e.Give(tradePartner, hero, card);
+                    Card item = card;
+                    if (FocusButton("← " + item.Title, smallButtonStyle, () => e.Give(tradePartner, hero, item))) e.Give(tradePartner, hero, item);
                 }
-                if (GUILayout.Button("Закрыть обмен", smallButtonStyle)) tradePartner = null;
+                if (FocusButton("Закрыть обмен", smallButtonStyle, () => tradePartner = null)) tradePartner = null;
             } else {
                 GUILayout.Label("Обмен вещами: в свой ход нажмите на соседнего героя.", hintStyle);
             }

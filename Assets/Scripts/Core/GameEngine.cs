@@ -111,8 +111,6 @@ namespace Zombies {
         public int round;
         public string gameOverText;
 
-        private List<Player> zombieQueue = new List<Player>();
-        private int zombieIndex;
         private bool isMonsterTurn;
 
         public GameEngine(int playerCount, int seed) : this(playerCount, seed, Difficulty.Normal, new Board()) {
@@ -145,10 +143,10 @@ namespace Zombies {
                 players.Add(player);
             }
 
-            // Карточки раскладываются рубашкой вверх на случайные клетки дома.
+            // Карточки раскладываются рубашкой вверх на случайные клетки дома и улицы (кроме старта и машины).
             var cards = Deck.Build(playerCount, difficulty);
             Deck.Shuffle(cards, rng);
-            var cells = board.houseCells.ToList();
+            var cells = board.cells.Where(c => !c.isStart && !c.isCar).ToList();
             Deck.Shuffle(cells, rng);
             for (int i = 0; i < cards.Count; i++) {
                 cells[i].card = cards[i];
@@ -385,9 +383,6 @@ namespace Zombies {
                 GameOver("Все герои погибли. Монстры победили!");
                 return;
             }
-            if (!hero.owner.IsAlive) {
-                Log(hero.owner.name + " теперь управляет монстрами.");
-            }
             EndTurn();
         }
 
@@ -507,52 +502,126 @@ namespace Zombies {
         private void BeginZombiePhase() {
             foreach (Monster monster in monsters) monster.movedThisRound = false;
             isMonsterTurn = true;
-            zombieQueue = players.Where(p => !p.IsAlive).ToList();
-            zombieIndex = 0;
+            Log("Ходят монстры.");
             NextZombie();
         }
 
         private void NextZombie() {
             activeMonster = null;
-            if (zombieIndex >= zombieQueue.Count) {
+            if (AvailableMonsters().Count == 0) {
                 round++;
                 current = players.First(p => p.IsAlive);
                 BeginHeroTurn();
                 Log("--- Раунд " + round + " ---");
                 return;
             }
-            current = zombieQueue[zombieIndex++];
             phase = Phase.ZombieChoose;
-            Log(current.name + " ходит монстром.");
+            AutoZombieTurn();
+        }
+
+        /// <summary>Автоматический ход одного монстра: крутит и преследует ближайшего героя по кратчайшему пути.</summary>
+        private void AutoZombieTurn() {
+            List<Monster> available = AvailableMonsters();
+            if (available.Count == 0) {
+                NextZombie();
+                return;
+            }
+            Monster monster = available[rng.Next(available.Count)];
+            SelectMonster(monster);
+            int steps = Math.Max(0, Steps(monster));
+            Dictionary<Cell, Cell[]> paths = MonsterReachable(monster);
+            if (steps == 0 || paths.Count == 0) {
+                NextZombie();
+                return;
+            }
+
+            // Ищем ближайшего по времени героя (заколоченные проходы дороже) и идём вдоль пути к нему.
+            Dictionary<Cell, int> costs;
+            Dictionary<Cell, Cell[]> fullPaths = MonsterPaths(monster, Board.Size * Board.Size * BoardedStepCost, out costs);
+            var heroCells = players.SelectMany(p => p.heroes)
+                .Where(h => h.alive && fullPaths.ContainsKey(h.cell))
+                .Select(h => h.cell).Distinct().ToList();
+            Cell target;
+            if (heroCells.Count > 0) {
+                int best = heroCells.Min(c => costs[c]);
+                var nearest = heroCells.Where(c => costs[c] == best).ToList();
+                Cell heroCell = nearest[rng.Next(nearest.Count)];
+                Cell[] route = fullPaths[heroCell];
+                target = route.Last(c => costs[c] <= steps);
+            } else {
+                var cells = paths.Keys.ToList();
+                target = cells[rng.Next(cells.Count)];
+            }
+            MoveMonsterTo(target);
         }
 
         public List<Monster> AvailableMonsters() {
             return monsters.Where(m => m.alive && !m.movedThisRound).ToList();
         }
 
-        public void SelectMonster(Monster monster) {
+        private void SelectMonster(Monster monster) {
             if (phase != Phase.ZombieChoose || !AvailableMonsters().Contains(monster)) return;
             activeMonster = monster;
             lastRoll = Roll();
             int steps = Math.Max(0, Steps(monster));
             phase = Phase.ZombieMove;
             monster.movedThisRound = true;
-            Log(string.Format("{0}: {1}, выпало {2} шагов", current.name, monster.name, steps));
+            Log(string.Format("{0}, выпало {1} шагов", monster.name, steps));
         }
 
         private int Steps(Monster monster) {
             return lastRoll + monster.stepBonus;
         }
 
-        /// <summary>Монстры не открывают карточки и не встают друг на друга; герой на клетке — цель.</summary>
+        /// <summary>Стоимость заколоченного прохода для монстра: 1 шаг плюс 2 на вырывание досок.</summary>
+        private const int BoardedStepCost = 3;
+
+        /// <summary>Монстры не открывают карточки и не встают друг на друга; герой на клетке — цель. Доски стоят 3 шага.</summary>
         public Dictionary<Cell, Cell[]> MonsterReachable(Monster monster) {
-            Func<Cell, Side, bool> canPass = (cell, side) => cell.openings[(int)side] != Opening.Wall;
-            return board.Reachable(monster.cell, Steps(monster), canPass,
-                cell => !cell.HasClosedCard && cell.monster == null,
-                cell => !cell.HasClosedCard && cell.monster == null);
+            Dictionary<Cell, int> costs;
+            return MonsterPaths(monster, Math.Max(0, Steps(monster)), out costs);
         }
 
-        public void MoveMonsterTo(Cell target) {
+        /// <summary>Поиск кратчайших по стоимости путей (Дейкстра): открытый проход — 1 шаг, заколоченный — 3.</summary>
+        private Dictionary<Cell, Cell[]> MonsterPaths(Monster monster, int maxCost, out Dictionary<Cell, int> costs) {
+            costs = new Dictionary<Cell, int>();
+            var previous = new Dictionary<Cell, Cell>();
+            var open = new List<Cell> { monster.cell };
+            costs[monster.cell] = 0;
+
+            while (open.Count > 0) {
+                Cell current = open[0];
+                foreach (Cell candidate in open) {
+                    if (costs[candidate] < costs[current]) current = candidate;
+                }
+                open.Remove(current);
+                for (int s = 0; s < 4; s++) {
+                    Side side = (Side)s;
+                    if (current.openings[s] == Opening.Wall) continue;
+                    Cell next = board.Neighbour(current, side);
+                    if (next == null || next.HasClosedCard || next.monster != null) continue;
+                    int total = costs[current] + (current.boarded[s] ? BoardedStepCost : 1);
+                    if (total > maxCost) continue;
+                    if (!costs.ContainsKey(next) || total < costs[next]) {
+                        costs[next] = total;
+                        previous[next] = current;
+                        if (!open.Contains(next)) open.Add(next);
+                    }
+                }
+            }
+
+            var paths = new Dictionary<Cell, Cell[]>();
+            foreach (Cell cell in costs.Keys) {
+                if (cell == monster.cell) continue;
+                var path = new List<Cell>();
+                for (Cell c = cell; c != null; c = previous.ContainsKey(c) ? previous[c] : null) path.Add(c);
+                path.Reverse();
+                paths[cell] = path.ToArray();
+            }
+            return paths;
+        }
+
+        private void MoveMonsterTo(Cell target) {
             if (phase != Phase.ZombieMove || activeMonster == null) return;
             Dictionary<Cell, Cell[]> paths = MonsterReachable(activeMonster);
             if (!paths.ContainsKey(target)) return;
@@ -580,11 +649,6 @@ namespace Zombies {
             }
         }
 
-        public void SkipZombie() {
-            if (phase != Phase.ZombieChoose && phase != Phase.ZombieMove) return;
-            Log(current.name + " пропускает ход");
-            NextZombie();
-        }
 
         private void GameOver(string text) {
             phase = Phase.GameOver;
