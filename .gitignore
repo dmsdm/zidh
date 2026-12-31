@@ -27,3 +27,6 @@ MemoryCaptures/
 
 # Система
 .DS_Store
+
+# Локальные инструкции агента
+AGENTS.md
