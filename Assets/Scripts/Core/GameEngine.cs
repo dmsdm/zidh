@@ -19,7 +19,8 @@ namespace Zombies {
         BattleEscape,
         ZombieChoose,
         ZombieMove,
-        GameOver
+        GameOver,
+        AfterMove
     }
 
     public class Player {
@@ -250,8 +251,30 @@ namespace Zombies {
                 StartBattle(hero, cell.monster);
             } else {
                 Pickup(hero);
+                EndSafeStepOrOfferBoards(hero);
+            }
+        }
+
+        private void EndSafeStepOrOfferBoards(Hero hero) {
+            if (!isMonsterTurn && HasBoardActions(hero)) {
+                battle = null;
+                activeHero = hero;
+                phase = Phase.AfterMove;
+                Log(hero.def.name + " может заколотить проход перед концом хода.");
+            } else {
                 EndTurn();
             }
+        }
+
+        private bool HasBoardActions(Hero hero) {
+            return hero != null && hero.Has(CardKind.Boards) &&
+                Enumerable.Range(0, 4).Any(i => CanBoard(hero, (Side)i));
+        }
+
+        /// <summary>Завершить фазу после хода (когда заколачивать проходы больше не нужно).</summary>
+        public void FinishMove() {
+            if (phase != Phase.AfterMove) return;
+            EndTurn();
         }
 
         private void Reveal(Hero hero, Cell cell) {
@@ -267,22 +290,23 @@ namespace Zombies {
             } else if (card.kind == CardKind.HeroCard) {
                 Hero spare = new Hero(card.hero, hero.owner);
                 if (spare.def.startingWeapon.HasValue) spare.items.Add(new Card(spare.def.startingWeapon.Value));
-                spare.cell = board.startCell;
-                spare.cell.heroes.Add(spare);
+                spare.cell = cell;
+                cell.heroes.Add(spare);
                 hero.owner.heroes.Add(spare);
-                Log(string.Format("{0} находит карточку персонажа: теперь {1} играет и за {2}",
-                    hero.def.name, hero.owner.name, spare.def.name));
-                EndTurn();
+                Log(string.Format("{0} находит карточку персонажа ({1} появляется здесь же): теперь {2} играет и за {1}",
+                    hero.def.name, spare.def.name, hero.owner.name));
+                EndSafeStepOrOfferBoards(hero);
             } else {
                 cell.loot.Add(card);
                 Log(hero.def.name + " находит: " + card.Title);
-                Pickup(hero);
-                EndTurn();
+                Pickup(hero, false);
+                EndSafeStepOrOfferBoards(hero);
             }
         }
 
-        private void Pickup(Hero hero) {
+        private void Pickup(Hero hero, bool logPickup = true) {
             if (hero.cell.loot.Count == 0) return;
+            if (logPickup) Log(hero.def.name + " подбирает: " + string.Join(", ", hero.cell.loot.Select(c => c.Title)));
             foreach (Card card in hero.cell.loot) {
                 hero.items.Add(card);
             }
@@ -327,6 +351,11 @@ namespace Zombies {
                 case Sector.Bite:
                     hero.lives--;
                     Log(string.Format("{0}: укус! Осталось жизней: {1}", hero.def.name, Math.Max(0, hero.lives)));
+                    while (hero.lives <= 0 && hero.Has(CardKind.Medkit)) {
+                        hero.Remove(CardKind.Medkit);
+                        hero.lives += hero.def.medkitBonus;
+                        Log(string.Format("{0} автоматически применяет аптечку: жизней теперь {1}", hero.def.name, hero.lives));
+                    }
                     if (hero.lives <= 0) {
                         HeroDies(hero);
                     }
@@ -415,10 +444,11 @@ namespace Zombies {
         /// <summary>Забить досками дверь или окно рядом с героем.</summary>
         public void NailBoard(Side side) {
             Hero hero = activeHero;
-            if (!IsHeroTurn || !CanBoard(hero, side) || !hero.Has(CardKind.Boards)) return;
+            if (hero == null || (phase != Phase.AfterMove && !IsHeroTurn) || !CanBoard(hero, side) || !hero.Has(CardKind.Boards)) return;
             hero.Remove(CardKind.Boards);
             board.SetBoarded(hero.cell, side, true);
             Log(string.Format("{0} заколачивает {1}", hero.def.name, OpeningName(hero.cell.openings[(int)side])));
+            if (phase == Phase.AfterMove && !HasBoardActions(hero)) EndTurn();
         }
 
         /// <summary>Отодрать доски, чтобы снова пройти.</summary>
@@ -431,6 +461,7 @@ namespace Zombies {
         }
 
         public bool CanBoard(Hero hero, Side side) {
+            if (hero == null) return false;
             Opening opening = hero.cell.openings[(int)side];
             return (opening == Opening.Door || opening == Opening.Window) && !hero.cell.boarded[(int)side];
         }

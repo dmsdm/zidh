@@ -5,7 +5,8 @@ using UnityEngine;
 namespace Zombies {
     /// <summary>
     /// Управляет партией: строит поле, рисует фишки и интерфейс,
-    /// превращает клики в вызовы GameEngine.
+    /// превращает клики и нажатия пульта в вызовы GameEngine.
+    /// Справа — только журнал событий; вертушка и ходы — во всплывающих окнах поверх поля.
     /// </summary>
     public class Game : MonoBehaviour {
         public static Game instance;
@@ -18,37 +19,40 @@ namespace Zombies {
         private readonly Dictionary<Monster, GameObject> monsterTokens = new Dictionary<Monster, GameObject>();
         private readonly Dictionary<Cell, GameObject> cardTokens = new Dictionary<Cell, GameObject>();
         private readonly Dictionary<Cell, GameObject> lootTokens = new Dictionary<Cell, GameObject>();
+        private readonly Dictionary<Cell, GameObject> routeOverlays = new Dictionary<Cell, GameObject>();
 
-        private Hero tradePartner;
         private Vector2 logScroll;
         private bool stylesReady;
         private GUIStyle labelStyle;
         private GUIStyle boxStyle;
+        private GUIStyle cardStyle;
+        private GUIStyle overlayStyle;
         private GUIStyle buttonStyle;
+        private GUIStyle smallButtonStyle;
         private GUIStyle toggleStyle;
         private GUIStyle logStyle;
         private GUIStyle tagStyle;
-        private GUIStyle iconStyle;
         private GUIStyle hintStyle;
-        private GUIStyle smallButtonStyle;
+        private GUIStyle inventoryStyle;
+        private float statusBoxHeight;
         private GUIStyle titleStyle;
         private GUIStyle subtitleStyle;
         private GUIStyle menuButtonStyle;
         private GUIStyle eventTitleStyle;
-        private GUIStyle cardStyle;
-        private GUIStyle iconBigStyle;
-        private static Texture2D panelTexture;
+        private Texture2D panelTexture;
+        private Texture2D dimTexture;
+        private Texture2D focusPixel;
 
         private enum GameScreen { Menu, Game }
+        private enum Modal { None, Menu, Pause, Help, GameOver, Zombie, Turn, Pickup, AfterMove, Death, Kill }
 
         private GameScreen screen = GameScreen.Menu;
         private bool paused;
         private bool showHelp;
-        private bool showLog;
-        private Rect dialRect;
-        private float areaWidth;
+        private int playerCount = 2;
+        private Difficulty difficulty = Difficulty.Normal;
+        private int seed = (int)System.DateTime.Now.Ticks & 0x7fffffff;
 
-        // Карточка события рядом с вертушкой.
         private Texture2D eventIcon;
         private string eventTitle = "";
         private string eventDetail = "";
@@ -56,152 +60,53 @@ namespace Zombies {
         private string pendingTitle;
         private string pendingDetail;
         private bool spinning;
+        private bool cosmeticSpin;
         private float spinTime;
         private float arrowAngle;
         private float arrowFrom;
         private float arrowTo;
 
-        /// <summary>Угол сектора на циферблате: по часовой от «вверх».</summary>
-        private static float SectorAngle(Sector sector) {
-            switch (sector) {
-                case Sector.Bite: return 45f;
-                case Sector.Ranged: return 135f;
-                case Sector.Melee: return 225f;
-                default: return 315f;
-            }
-        }
-        private Cell hoveredCell;
-        private int logCount;
+        private bool zombieWindow;
+        private bool pickupWindowOpen;
+        private bool deathWindowOpen;
+        private bool killWindowOpen;
+        private Texture2D killIcon;
+        private readonly List<string> killPopupLines = new List<string>();
+        private readonly List<string> deathPopupLines = new List<string>();
+        private readonly List<string> pickupPopupLines = new List<string>();
+        private bool moveDialogConfirmed;
+        private readonly List<string> zombieLines = new List<string>();
+        private readonly List<string> pickupLines = new List<string>();
+        private int processedLogCount;
+        private int seenLogCount;
 
-        // ---------- Управление с пульта и с клавиатуры ----------
+        private Phase? lastEnginePhase;
+        private Cell hoveredCell;
+
+        // ---------- Управление с пульта ----------
         private class FocusItem {
             public string id;
             public Rect rect;
             public System.Action action;
             public Cell cell;
             public bool defaultFocus;
-            public bool primaryPanel;
         }
 
         private readonly List<FocusItem> focusItems = new List<FocusItem>();
         private string focusedId;
-        private string focusContext;
+        private string focusScope = "";
         private bool remoteMode;
         private float nextRepeatTime;
         private int lastDirX, lastDirY;
         private int focusCounter;
-        private Texture2D focusPixel;
-        /// <summary>Пути до подсвеченных клеток — для предпросмотра маршрута.</summary>
-        private Dictionary<Cell, Cell[]> highlightPaths;
-
-        /// <summary>Масштаб интерфейса под размер окна (на retina без него всё мелкое).</summary>
-        private float UiScale {
-            get { return Mathf.Max(1f, Mathf.Min(Screen.width / 1300f, Screen.height / 760f)); }
-        }
-
-        private void EnsureStyles() {
-            if (stylesReady) return;
-            stylesReady = true;
-            if (panelTexture == null) {
-                panelTexture = new Texture2D(1, 1);
-                panelTexture.SetPixel(0, 0, new Color(0.12f, 0.12f, 0.14f, 0.95f));
-                panelTexture.Apply();
-            }
-            labelStyle = new GUIStyle(GUI.skin.label);
-            labelStyle.fontSize = 17;
-            labelStyle.wordWrap = true;
-            labelStyle.richText = true;
-            labelStyle.normal.textColor = Color.white;
-            boxStyle = new GUIStyle(GUI.skin.box);
-            boxStyle.normal.background = panelTexture;
-            boxStyle.normal.textColor = Color.white;
-            boxStyle.fontSize = 17;
-            boxStyle.wordWrap = true;
-            boxStyle.padding = new RectOffset(10, 10, 8, 8);
-            boxStyle.alignment = TextAnchor.UpperLeft;
-            buttonStyle = new GUIStyle(GUI.skin.button);
-            buttonStyle.fontSize = 17;
-            buttonStyle.fixedHeight = 34;
-            buttonStyle.padding = new RectOffset(8, 8, 4, 4);
-            buttonStyle.wordWrap = true;
-            toggleStyle = new GUIStyle(GUI.skin.toggle);
-            toggleStyle.fontSize = 17;
-            toggleStyle.fixedHeight = 30;
-            logStyle = new GUIStyle(GUI.skin.box);
-            logStyle.normal.background = panelTexture;
-            logStyle.normal.textColor = Color.white;
-            logStyle.fontSize = 15;
-            logStyle.wordWrap = true;
-            logStyle.padding = new RectOffset(8, 8, 6, 6);
-            logStyle.alignment = TextAnchor.UpperLeft;
-            tagStyle = new GUIStyle(GUI.skin.box);
-            tagStyle.normal.background = panelTexture;
-            tagStyle.normal.textColor = Color.white;
-            tagStyle.fontSize = 14;
-            tagStyle.padding = new RectOffset(6, 6, 2, 2);
-            tagStyle.alignment = TextAnchor.MiddleCenter;
-            iconStyle = new GUIStyle(GUI.skin.label);
-            iconStyle.fixedWidth = 22;
-            iconStyle.fixedHeight = 22;
-            iconStyle.margin = new RectOffset(1, 1, 5, 0);
-            hintStyle = new GUIStyle(GUI.skin.label);
-            hintStyle.fontSize = 14;
-            hintStyle.wordWrap = true;
-            hintStyle.normal.textColor = new Color(1f, 0.9f, 0.5f);
-            smallButtonStyle = new GUIStyle(buttonStyle);
-            smallButtonStyle.fontSize = 14;
-            smallButtonStyle.fixedHeight = 26;
-            titleStyle = new GUIStyle(labelStyle);
-            titleStyle.fontSize = 40;
-            titleStyle.alignment = TextAnchor.MiddleCenter;
-            subtitleStyle = new GUIStyle(labelStyle);
-            subtitleStyle.fontSize = 17;
-            subtitleStyle.alignment = TextAnchor.MiddleCenter;
-            menuButtonStyle = new GUIStyle(buttonStyle);
-            menuButtonStyle.fontSize = 21;
-            menuButtonStyle.fixedHeight = 48;
-            eventTitleStyle = new GUIStyle(labelStyle);
-            eventTitleStyle.fontSize = 22;
-            eventTitleStyle.wordWrap = true;
-            cardStyle = new GUIStyle(boxStyle);
-            cardStyle.padding = new RectOffset(12, 12, 10, 10);
-            iconBigStyle = new GUIStyle(iconStyle);
-            iconBigStyle.fixedWidth = 60;
-            iconBigStyle.fixedHeight = 60;
-            iconBigStyle.margin = new RectOffset(0, 10, 0, 0);
-        }
-
-        public static string ItemIcon(CardKind kind) {
-            switch (kind) {
-                case CardKind.Knife: return "knife";
-                case CardKind.Axe: return "axe";
-                case CardKind.Crossbow: return "crossbow";
-                case CardKind.Pistol:
-                case CardKind.Shotgun:
-                case CardKind.MachineGun: return "gun";
-                case CardKind.Grenade: return "grenade";
-                case CardKind.RocketLauncher: return "rocket";
-                case CardKind.Medkit: return "medkit";
-                case CardKind.Boards: return "boards";
-                case CardKind.Canister: return "canister";
-                case CardKind.Key: return "key";
-                default: return "card";
-            }
-        }
-        private int playerCount = 2;
-        private Difficulty difficulty = Difficulty.Normal;
-        private int seed = (int)System.DateTime.Now.Ticks & 0x7fffffff;
 
         private static readonly Color FloorColor = new Color(0.85f, 0.8f, 0.7f);
         private static readonly Color OutdoorColor = new Color(0.4f, 0.62f, 0.32f);
         private static readonly Color StartColor = new Color(0.95f, 0.85f, 0.3f);
         private static readonly Color CarColor = new Color(0.8f, 0.12f, 0.12f);
         private static readonly Color CardColor = new Color(0.5f, 0.32f, 0.15f);
-        private static readonly Color MoveColor = new Color(0.35f, 0.9f, 0.35f);
-        private static readonly Color EscapeColor = new Color(0.3f, 0.8f, 0.95f);
         private static readonly Color TargetColor = new Color(0.95f, 0.45f, 0.2f);
-        // Стены текстурные — оттенки задаются как оттенок спрайта.
-        private static readonly Color WallColor = new Color(0.75f, 0.75f, 0.75f);
+        private static readonly Color WallColor = new Color(0.04f, 0.04f, 0.05f);
         private static readonly Color DoorColor = new Color(0.95f, 0.6f, 0.25f);
         private static readonly Color WindowColor = new Color(0.45f, 0.8f, 1f);
         private static readonly Color BoardedColor = new Color(0.9f, 0.7f, 0.35f);
@@ -217,6 +122,34 @@ namespace Zombies {
             }
         }
 
+        private float UiScale {
+            get { return Mathf.Max(1f, Mathf.Min(Screen.width / 1300f, Screen.height / 760f)); }
+        }
+
+        private static float PanelWidth {
+            get { return Mathf.Min(390f, Screen.width / Mathf.Max(1f, Screen.height) * 310f); }
+        }
+
+        private static float HudMargin {
+            get { return 235f; }
+        }
+
+        private Modal CurrentModal() {
+            if (screen == GameScreen.Menu) return showHelp ? Modal.Help : Modal.Menu;
+            if (paused) return showHelp ? Modal.Help : Modal.Pause;
+            if (showHelp) return Modal.Help;
+            if (engine == null) return Modal.Menu;
+            if (engine.phase == Phase.GameOver) return Modal.GameOver;
+            if (deathWindowOpen) return Modal.Death;
+            if (killWindowOpen) return Modal.Kill;
+            if (pickupWindowOpen) return Modal.Pickup;
+            if (engine.phase == Phase.AfterMove) return Modal.AfterMove;
+            if (zombieWindow) return Modal.Zombie;
+            if (engine.phase == Phase.ChooseHero || engine.phase == Phase.Roll || engine.phase == Phase.Battle) return Modal.Turn;
+            if ((engine.phase == Phase.Move || engine.phase == Phase.BattleEscape) && !moveDialogConfirmed) return Modal.Turn;
+            return Modal.None;
+        }
+
         private void Awake() {
             instance = this;
         }
@@ -230,21 +163,96 @@ namespace Zombies {
             alignTiles = GetComponent<AlignTiles>();
             Camera camera = GetComponent<Camera>();
             camera.transform.position = new Vector3((Board.Size - 1) / 2f, (Board.Size - 1) / 2f, -10f);
-            // Слева поле, справа панель управления.
             camera.rect = new Rect(0, 0, 0.72f, 1);
             camera.orthographic = true;
         }
 
-        private static void Quit() {
-#if UNITY_EDITOR
-            // В редакторе выход — это остановка режима игры.
-            UnityEditor.EditorApplication.isPlaying = false;
-#else
-            Application.Quit();
-#endif
+        private void EnsureStyles() {
+            if (stylesReady) return;
+            stylesReady = true;
+            panelTexture = new Texture2D(1, 1);
+            panelTexture.SetPixel(0, 0, new Color(0.12f, 0.12f, 0.14f, 0.96f));
+            panelTexture.Apply();
+            dimTexture = new Texture2D(1, 1);
+            dimTexture.SetPixel(0, 0, new Color(0f, 0f, 0f, 0.4f));
+            dimTexture.Apply();
+
+            labelStyle = new GUIStyle(GUI.skin.label);
+            labelStyle.fontSize = 17;
+            labelStyle.wordWrap = true;
+            labelStyle.richText = true;
+            labelStyle.normal.textColor = Color.white;
+
+            boxStyle = new GUIStyle(GUI.skin.box);
+            boxStyle.normal.background = panelTexture;
+            boxStyle.normal.textColor = Color.white;
+            boxStyle.fontSize = 17;
+            boxStyle.wordWrap = true;
+            boxStyle.padding = new RectOffset(10, 10, 8, 8);
+
+            cardStyle = new GUIStyle(boxStyle);
+            cardStyle.padding = new RectOffset(12, 12, 10, 10);
+
+            overlayStyle = new GUIStyle(boxStyle);
+            overlayStyle.normal.background = dimTexture;
+
+            buttonStyle = new GUIStyle(GUI.skin.button);
+            buttonStyle.fontSize = 18;
+            buttonStyle.fixedHeight = 40;
+            buttonStyle.padding = new RectOffset(8, 8, 4, 4);
+            buttonStyle.wordWrap = true;
+
+            smallButtonStyle = new GUIStyle(buttonStyle);
+            smallButtonStyle.fontSize = 14;
+            smallButtonStyle.fixedHeight = 30;
+
+            toggleStyle = new GUIStyle(GUI.skin.toggle);
+            toggleStyle.fontSize = 17;
+            toggleStyle.fixedHeight = 30;
+            toggleStyle.normal.textColor = Color.white;
+            toggleStyle.hover.textColor = Color.white;
+
+            logStyle = new GUIStyle(GUI.skin.box);
+            logStyle.normal.background = panelTexture;
+            logStyle.normal.textColor = Color.white;
+            logStyle.fontSize = 15;
+            logStyle.wordWrap = true;
+            logStyle.padding = new RectOffset(8, 8, 6, 6);
+
+            tagStyle = new GUIStyle(GUI.skin.box);
+            tagStyle.normal.background = panelTexture;
+            tagStyle.normal.textColor = Color.white;
+            tagStyle.fontSize = 14;
+            tagStyle.padding = new RectOffset(6, 6, 2, 2);
+            tagStyle.alignment = TextAnchor.MiddleCenter;
+
+            hintStyle = new GUIStyle(labelStyle);
+            hintStyle.fontSize = 15;
+            hintStyle.normal.textColor = new Color(1f, 0.9f, 0.5f);
+
+            inventoryStyle = new GUIStyle(labelStyle);
+            inventoryStyle.fontSize = 14;
+            inventoryStyle.wordWrap = false;
+
+            titleStyle = new GUIStyle(labelStyle);
+            titleStyle.fontSize = 32;
+            titleStyle.alignment = TextAnchor.MiddleCenter;
+
+            subtitleStyle = new GUIStyle(labelStyle);
+            subtitleStyle.fontSize = 17;
+            subtitleStyle.alignment = TextAnchor.MiddleCenter;
+
+            menuButtonStyle = new GUIStyle(buttonStyle);
+            menuButtonStyle.fontSize = 22;
+            menuButtonStyle.fixedHeight = 50;
+
+            eventTitleStyle = new GUIStyle(labelStyle);
+            eventTitleStyle.fontSize = 22;
+            eventTitleStyle.wordWrap = true;
         }
 
-        /// <summary>Начать партию с выбранным числом игроков.</summary>
+        // ---------- Старт партии и сцена ----------
+
         private void StartGame() {
             foreach (GameObject token in heroTokens.Values.Concat(monsterTokens.Values)
                 .Concat(cardTokens.Values).Concat(lootTokens.Values)) {
@@ -254,22 +262,33 @@ namespace Zombies {
             monsterTokens.Clear();
             cardTokens.Clear();
             lootTokens.Clear();
+            ClearRouteOverlays();
             engine = new GameEngine(playerCount, seed++, difficulty);
             BuildScenery(engine.board);
             screen = GameScreen.Game;
             paused = false;
             showHelp = false;
-            tradePartner = null;
+            zombieWindow = false;
+            pickupWindowOpen = false;
+            deathWindowOpen = false;
+            deathPopupLines.Clear();
+            killWindowOpen = false;
+            killPopupLines.Clear();
+            killIcon = null;
+            moveDialogConfirmed = false;
+            pickupLines.Clear();
+            zombieLines.Clear();
+            processedLogCount = engine.log.Count;
+            seenLogCount = engine.log.Count;
             spinning = false;
-            logCount = 0;
+            lastEnginePhase = engine.phase;
+            arrowAngle = 0f;
             focusedId = null;
-            Show("steps", "Ходит " + engine.current.name, "Крутите вертушку");
+            ClearEventCard();
         }
 
-        /// <summary>Плиты поля, пол поверх них и машина.</summary>
         private void BuildScenery(Board board) {
             alignTiles.Build(board);
-            // Пол поверх плиток: трава, каменный пол дома, утоптанная земля на старте.
             foreach (Tile tile in alignTiles.tiles) {
                 string sprite = tile.cell.isStart ? "dirt" : tile.cell.isOutdoor ? "grass" : "floor_house";
                 Art.Quad(sprite, new Vector3(tile.x, tile.y, -0.06f), 0.9f, Color.white, "Floor")
@@ -279,156 +298,303 @@ namespace Zombies {
                 .transform.parent = alignTiles.transform;
         }
 
-        // ---------- Вертушка и карточка события ----------
-
-        private bool CanSpin {
-            get { return engine != null && !spinning && (engine.phase == Phase.Roll || engine.phase == Phase.Battle); }
+        private static void Quit() {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
-        /// <summary>Крутит вертушку (ход или бой) и запускает вращение стрелки.</summary>
-        private void SpinAction() {
-            if (!CanSpin) return;
-            GameEngine e = engine;
-            Hero hero = e.activeHero;
-            bool battle = e.phase == Phase.Battle;
-            if (battle) e.BattleSpin(); else e.Spin();
-            // Результат появится на карточке, когда стрелка остановится.
-            string icon;
-            string title;
-            string detail;
-            int steps = hero != null ? e.Steps(hero) : 0;
-            string stepWord = " шаг" + RussianEnding(steps, "а", "ов");
-            if (!battle) {
-                icon = "steps";
-                title = steps + stepWord;
-                detail = "Нажмите на зелёную клетку";
-            } else if (e.phase == Phase.BattleEscape) {
-                icon = "escape";
-                title = "Побег";
-                detail = "Убегите на " + steps + stepWord + " — голубая клетка";
-            } else if (e.lastSector == Sector.Bite) {
-                icon = hero.alive ? "bite" : "skull";
-                title = hero.alive ? "Укус" : hero.def.name + " погиб";
-                detail = hero.alive ? "−1 жизнь · осталось " + hero.lives : "Вещи остались под охраной монстра";
-            } else {
-                bool melee = e.lastSector == Sector.Melee;
-                icon = melee ? "melee" : "ranged";
-                title = melee ? "Клинки" : "Прицел";
-                detail = e.phase == Phase.Battle
-                    ? (melee ? "Холодного" : "Огнестрельного") + " оружия нет — крутите ещё"
-                    : "Монстр убит";
+        // ---------- Вертушка ----------
+
+        private bool CanSpin {
+            get { return engine != null && !spinning && !zombieWindow && (engine.phase == Phase.Roll || engine.phase == Phase.Battle); }
+        }
+
+        private static float SectorAngle(Sector sector) {
+            switch (sector) {
+                case Sector.Bite: return 45f;
+                case Sector.Ranged: return 135f;
+                case Sector.Melee: return 225f;
+                default: return 315f;
             }
-            StartSpin(e.lastSector, icon, title, detail);
         }
 
         private static string RussianEnding(int n, string one, string many) {
             return n == 1 ? "" : n < 5 ? one : many;
         }
 
+        private void SpinAction() {
+            if (!CanSpin) return;
+            moveDialogConfirmed = false;
+            GameEngine e = engine;
+            Hero hero = e.activeHero;
+            bool battle = e.phase == Phase.Battle;
+            if (battle) e.BattleSpin(); else e.Spin();
+            string icon;
+            string title;
+            string detail;
+            int steps = hero != null ? Mathf.Max(0, e.Steps(hero)) : 0;
+            string stepWord = " шаг" + RussianEnding(steps, "а", "ов");
+            if (!battle) {
+                icon = "steps";
+                title = steps + stepWord;
+                detail = steps > 0 ? "Выберите клетку — путь подсветится синим (клик по герою — остаться)" : "Кликните на клетку героя, чтобы остаться";
+            } else if (e.phase == Phase.BattleEscape) {
+                icon = "escape";
+                title = "Побег";
+                detail = "Убегите на " + steps + stepWord + " — голубые клетки";
+            } else if (e.lastSector == Sector.Bite) {
+                if (!hero.alive) {
+                    icon = "steps";
+                    title = e.current.name;
+                    detail = "Крутите вертушку";
+                } else if (e.log.Count > 0 && e.log[e.log.Count - 1].Contains("автоматически применяет аптечку")) {
+                    icon = "medkit";
+                    title = "Аптечка!";
+                    detail = "Аптечка спасла от гибели: жизней теперь " + hero.lives;
+                } else {
+                    icon = "bite";
+                    title = "Укус";
+                    detail = "−1 жизнь · осталось " + hero.lives;
+                }
+            } else {
+                bool melee = e.lastSector == Sector.Melee;
+                icon = melee ? "melee" : "ranged";
+                title = melee ? "Клинки" : "Прицел";
+                if (e.phase != Phase.Battle && e.phase != Phase.BattleEscape) {
+                    icon = "steps";
+                    title = e.current.name;
+                    detail = "Крутите вертушку";
+                } else {
+                    detail = (melee ? "Холодного" : "Огнестрельного") + " оружия нет — крутите ещё";
+                }
+            }
+            StartSpin(battle ? e.lastSector : (Sector)(-1), icon, title, detail);
+        }
+
+        private void StartCosmeticSpin() {
+            StartSpin((Sector)(-1), "steps", "", "");
+            cosmeticSpin = true;
+        }
+
         private void StartSpin(Sector sector, string icon, string title, string detail) {
-            // sector = -1: угол не важен (стрелка просто делает обороты).
+            cosmeticSpin = false;
             pendingIcon = Art.Ui(icon);
             pendingTitle = title;
             pendingDetail = detail;
             spinning = true;
             spinTime = 0f;
             arrowFrom = arrowAngle;
-            // Не меньше двух полных оборотов, затем остановка на выпавшем секторе.
             float target = (int)sector >= 0 ? SectorAngle(sector) : UnityEngine.Random.Range(0f, 360f);
             arrowTo = arrowFrom + 720f + (target - arrowFrom % 360f + 360f * 2) % 360f;
             eventTitle = "";
             eventDetail = "";
         }
 
-        private void Show(Texture2D icon, string title, string detail) {
-            eventIcon = icon;
-            eventTitle = title;
-            eventDetail = detail;
+        private void ClearEventCard() {
+            eventIcon = null;
+            eventTitle = "";
+            eventDetail = "";
         }
 
         private void Show(string spriteIcon, string title, string detail) {
-            eventIcon = Art.Ui(spriteIcon) ?? Art.Texture(spriteIcon);
-            eventTitle = title;
-            eventDetail = detail;
+            Show(Art.Ui(spriteIcon) ?? Art.Texture(spriteIcon), title, detail);
         }
 
-        /// <summary>Короткая карточка о том, что только что произошло (по последней записи журнала).</summary>
-        private void ShowFromLog() {
-            if (engine == null || engine.log.Count == 0) return;
-            string last = engine.log[engine.log.Count - 1];
-            if (last.Contains("погибает")) Show("skull", "Герой погиб", "Вещи остались под охраной монстра");
-            else if (last.Contains("находит")) Show("gold", "Находка", last.Substring(last.IndexOf(":") + 1).Trim());
-            else if (last.Contains("убивает")) Show("melee", "Монстр убит", "Ход переходит к следующему игроку");
-            else if (last.Contains("сражается")) {
-                Monster monster = engine.battle != null ? engine.battle.monster : null;
-                Show(MonsterSprite(monster != null ? monster.kind : CardKind.Zombie), monster != null ? monster.name : "Бой",
-                    "Крутите вертушку");
-            } else if (last.Contains("заколачивает")) Show("boards", "Заколочено", last.Substring(last.IndexOf(" ") + 1));
-            else if (last.Contains("отдирает")) Show("boards", "Доски сняты", "Проход снова открыт");
-            else if (last.Contains("аптечку")) Show("medkit", "Аптечка", "Жизней теперь " + engine.activeHero.lives);
-            else if (last.Contains("бросает гранату") || last.Contains("применяет гранатомёт")) Show("grenade", "Монстр убит", "Взрывчатка израсходована");
-            else if (last.Contains("урезает") || last.Contains("Уехали")) Show("car", "Победа!", last);
+        private void Show(Texture2D icon, string title, string detail) {
+            eventIcon = icon;
+            eventTitle = title ?? "";
+            eventDetail = detail ?? "";
         }
+
+        // ---------- Обновление ----------
 
         private void Update() {
             Camera camera = GetComponent<Camera>();
             float scale = UiScale;
-            float panelWidth = Mathf.Min(460f, Screen.width / scale * 0.34f) * scale;
-            // Слева поле, справа панель управления.
-            camera.rect = new Rect(0, 0, (Screen.width - panelWidth - 8 * scale) / Screen.width, 1f);
+            float panelWidth = Mathf.Min(PanelWidth, Screen.width / scale);
+            float leftPx = Mathf.Min(HudMargin * scale, Screen.width * 0.2f);
+            camera.rect = new Rect(leftPx / Screen.width, 0,
+                Mathf.Max(0.2f, (Screen.width - leftPx - panelWidth * scale - 8 * scale) / Screen.width), 1f);
             float aspect = camera.rect.width * Screen.width / (float)(camera.rect.height * Screen.height);
             camera.orthographicSize = Mathf.Max(Board.Size / 2f + 0.3f, (Board.Size / 2f + 0.3f) / aspect);
 
             if (spinning) {
-                spinTime = Mathf.Min(1f, spinTime + Time.deltaTime / 1.3f);
+                spinTime = Mathf.Min(1f, spinTime + Time.deltaTime / 1.15f);
                 float eased = 1f - (1f - spinTime) * (1f - spinTime) * (1f - spinTime);
                 arrowAngle = Mathf.Lerp(arrowFrom, arrowTo, eased);
                 if (spinTime >= 1f) {
                     spinning = false;
-                    Show(pendingIcon, pendingTitle, pendingDetail);
+                    if (!cosmeticSpin) Show(pendingIcon != null ? pendingIcon : Art.Ui("steps"), pendingTitle, pendingDetail);
                 }
             }
 
+            if (engine != null) {
+                if (lastEnginePhase.HasValue && engine.phase != lastEnginePhase.Value && !spinning &&
+                    (engine.phase == Phase.Roll || engine.phase == Phase.ChooseHero || engine.phase == Phase.Battle)) {
+                    ClearEventCard();
+                }
+                lastEnginePhase = engine.phase;
+            }
+
+            TrackZombiePhase();
             HandleRemoteInput();
 
-            // Какая клетка под курсором — для подсказки (мышь или фокус пульта).
             FocusItem focused = FindFocused();
             if (remoteMode && focused != null && focused.cell != null) {
                 hoveredCell = focused.cell;
+            } else if (ModalAtBoard() != Modal.None) {
+                hoveredCell = null;
             } else {
                 RaycastHit hit;
                 Tile hovered = Physics.Raycast(camera.ScreenPointToRay(Input.mousePosition), out hit) ? hit.collider.GetComponent<Tile>() : null;
-                hoveredCell = hovered != null ? hovered.cell : null;
+                hoveredCell = hovered != null && AllowedBoardCells().ContainsKey(hovered.cell) ? hovered.cell : null;
             }
 
-            if (engine != null) SyncTokens();
+            if (engine != null) {
+                SyncTokens();
+                SyncRouteOverlays();
+            } else {
+                ClearRouteOverlays();
+            }
+        }
+
+        private Modal ModalAtBoard() {
+            return CurrentModal();
+        }
+
+        private void LateUpdate() {
+            if (engine != null && alignTiles != null && alignTiles.tiles != null) Repaint();
+        }
+
+        private void TrackZombiePhase(bool openPickupPopup = false) {
+            if (engine == null) return;
+            if (engine.log.Count < processedLogCount) processedLogCount = 0;
+            bool zombieActivity = false;
+            var newPickups = new List<string>();
+            var newDeaths = new List<string>();
+            var newKills = new List<string>();
+            for (int i = processedLogCount; i < engine.log.Count; i++) {
+                string line = engine.log[i];
+                if (line.Contains(" погибает.")) {
+                    newDeaths.Add(line);
+                } else if (line.Contains(" убивает ")) {
+                    newKills.Add(line);
+                } else if (line == "Ходят монстры.") {
+                    zombieActivity = true;
+                } else if (line.Contains(", выпало ") || line.Contains("вырывает доски")) {
+                    zombieActivity = true;
+                    zombieLines.Add(line);
+                } else if (line.Contains(" находит: ") || line.Contains(" подбирает: ") || line.Contains("находит карточку персонажа")) {
+                    pickupLines.Add(line);
+                    newPickups.Add(line);
+                    if (pickupLines.Count > 3) pickupLines.RemoveAt(0);
+                }
+            }
+            processedLogCount = engine.log.Count;
+            while (zombieLines.Count > 4) zombieLines.RemoveAt(0);
+            if (zombieActivity && !paused && !showHelp && engine.phase != Phase.GameOver) {
+                bool wasOpen = zombieWindow;
+                zombieWindow = true;
+                if (!wasOpen && !spinning) StartCosmeticSpin();
+            }
+            if (openPickupPopup && newPickups.Count > 0 && engine.phase != Phase.GameOver) {
+                pickupPopupLines.Clear();
+                pickupPopupLines.AddRange(newPickups);
+                pickupWindowOpen = true;
+            }
+            if (newDeaths.Count > 0 && engine.phase != Phase.GameOver) {
+                deathPopupLines.Clear();
+                deathPopupLines.AddRange(newDeaths);
+                deathWindowOpen = true;
+            }
+            if (newKills.Count > 0 && engine.phase != Phase.GameOver) {
+                killPopupLines.Clear();
+                killPopupLines.AddRange(newKills);
+                killIcon = IconForKillLine(newKills[0]);
+                killWindowOpen = true;
+            }
+        }
+
+        // ---------- Ввод: пульт, клавиатура, мышь ----------
+
+        public void CellClicked(Cell cell) {
+            if (engine == null || paused || showHelp || zombieWindow || spinning) return;
+            GameEngine e = engine;
+            switch (e.phase) {
+                case Phase.ChooseHero:
+                    Hero chosen = cell.heroes.FirstOrDefault(h => h.alive && h.owner == e.current);
+                    if (chosen != null) e.ChooseHero(chosen);
+                    break;
+                case Phase.Move:
+                    if (cell == e.activeHero.cell) {
+                        pickupLines.Clear();
+                        e.Stay();
+                        TrackZombiePhase(true);
+                    } else if (e.Reachable(e.activeHero).ContainsKey(cell)) {
+                        pickupLines.Clear();
+                        e.MoveHeroTo(cell);
+                        TrackZombiePhase(true);
+                    }
+                    break;
+                case Phase.BattleEscape:
+                    if (e.EscapeReachable().ContainsKey(cell)) {
+                        e.EscapeTo(cell);
+                        TrackZombiePhase(true);
+                    }
+                    break;
+            }
+        }
+
+        /// <summary>Клетки поля, которые разрешено выбирать в текущей ситуации.</summary>
+        private Dictionary<Cell, Cell[]> AllowedBoardCells() {
+            var result = new Dictionary<Cell, Cell[]>();
+            if (engine == null || paused || showHelp || zombieWindow || pickupWindowOpen || deathWindowOpen || killWindowOpen) return result;
+            if (engine.phase == Phase.ChooseHero) {
+                foreach (Hero h in engine.current.heroes.Where(h => h.alive)) result[h.cell] = new[] { h.cell };
+                return result;
+            }
+            if (ModalAtBoard() != Modal.None) return result;
+            if (engine.phase == Phase.Move) {
+                foreach (var pair in engine.Reachable(engine.activeHero)) result[pair.Key] = pair.Value;
+                result[engine.activeHero.cell] = new[] { engine.activeHero.cell };
+                return result;
+            }
+            if (engine.phase == Phase.BattleEscape) return engine.EscapeReachable();
+            return result;
         }
 
         private void HandleRemoteInput() {
             if (Input.GetMouseButtonDown(0)) remoteMode = false;
 
             if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.JoystickButton1)) {
-                if (showHelp) showHelp = false;
-                else if (screen == GameScreen.Game) paused = !paused;
+                if (showHelp) {
+                    showHelp = false;
+                } else if (killWindowOpen) {
+                    killWindowOpen = false;
+                } else if (deathWindowOpen) {
+                    deathWindowOpen = false;
+                } else if (pickupWindowOpen) {
+                    pickupWindowOpen = false;
+                } else if (zombieWindow) {
+                    zombieWindow = false;
+                } else if (screen == GameScreen.Game) {
+                    paused = !paused;
+                }
                 return;
             }
             if (Input.GetKeyDown(KeyCode.Space) && screen == GameScreen.Game && !paused && !showHelp && CanSpin) {
                 SpinAction();
             }
 
+            EnsureValidFocus();
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.JoystickButton0)) {
                 FocusItem item = FindFocused();
                 if (item != null) {
                     remoteMode = true;
                     item.action();
-                    // После кнопки панели, если наступила фаза движения героя — сразу фокус на его клетку на поле.
-                    if (item.cell == null && screen == GameScreen.Game && !paused && !showHelp && engine != null &&
-                        (engine.phase == Phase.Move || engine.phase == Phase.ChooseHero)) {
-                        Cell home = engine.activeHero != null ? engine.activeHero.cell
-                            : engine.current.heroes.FirstOrDefault(h => h.alive)?.cell;
-                        FocusItem cellItem = home != null ? focusItems.FirstOrDefault(i => i.cell == home) : null;
-                        if (cellItem != null) focusedId = cellItem.id;
-                    }
                 }
                 return;
             }
@@ -456,19 +622,9 @@ namespace Zombies {
         }
 
         private void EnsureValidFocus() {
-            string context = screen == GameScreen.Menu ? (showHelp ? "menu-help" : "menu")
-                : paused ? "pause" : showHelp ? "game-help" : "game";
-            if (focusContext != context) {
-                focusContext = context;
-                focusedId = null;
-            }
             if (focusItems.Count == 0) return;
             if (FindFocused() != null) return;
-            FocusItem preferred = null;
-            if (engine != null && screen == GameScreen.Game && !paused && !showHelp && engine.activeHero != null) {
-                preferred = focusItems.FirstOrDefault(i => i.cell == engine.activeHero.cell);
-            }
-            preferred = preferred ?? focusItems.FirstOrDefault(i => i.defaultFocus) ?? focusItems[0];
+            FocusItem preferred = focusItems.FirstOrDefault(i => i.defaultFocus) ?? focusItems[0];
             focusedId = preferred.id;
         }
 
@@ -494,98 +650,63 @@ namespace Zombies {
             if (best != null) focusedId = best.id;
         }
 
-        private void AddFocusItem(Rect localRect, string id, System.Action action, bool defaultFocus = false, bool primaryPanel = false) {
-            // Позиция в GUI-координатах (начало слева сверху, Y вниз); рамка рисуется локально у самой кнопки.
+        private void AddFocusItem(Rect localRect, string id, System.Action action, bool defaultFocus) {
             Vector2 p0 = GUIUtility.GUIToScreenPoint(new Vector2(localRect.xMin, localRect.yMin));
             Vector2 p1 = GUIUtility.GUIToScreenPoint(new Vector2(localRect.xMax, localRect.yMax));
             var rect = new Rect(Mathf.Min(p0.x, p1.x), Mathf.Min(p0.y, p1.y),
                 Mathf.Abs(p1.x - p0.x), Mathf.Abs(p1.y - p0.y));
-            focusItems.Add(new FocusItem { id = id, rect = rect, action = action, defaultFocus = defaultFocus, primaryPanel = primaryPanel });
-            if (remoteMode && focusedId == id) DrawLocalOutline(localRect);
+            focusItems.Add(new FocusItem { id = id, rect = rect, action = action, defaultFocus = defaultFocus });
+            if (remoteMode && focusedId == id && Event.current.type == EventType.Repaint) DrawBars(localRect);
         }
 
-        private bool FocusButton(string text, GUIStyle style, System.Action action, bool focusable = true, bool defaultFocus = false, bool primaryPanel = false) {
+        private bool FocusButton(string text, GUIStyle style, System.Action action, bool focusable = true, bool defaultFocus = false) {
             bool clicked = GUILayout.Button(text, style);
             if (focusable) {
-                string id = "b" + focusCounter++;
-                AddFocusItem(GUILayoutUtility.GetLastRect(), id, action, defaultFocus, primaryPanel);
+                string id = focusScope + ":" + focusCounter++;
+                AddFocusItem(GUILayoutUtility.GetLastRect(), id, action, defaultFocus);
             }
             return clicked;
         }
 
-        private bool FocusToggle(bool value, string text, GUIStyle style, System.Action<bool> onChange) {
+        private bool FocusToggle(bool value, string text, GUIStyle style, System.Action<bool> onChange, bool defaultFocus = false) {
             bool next = GUILayout.Toggle(value, text, style);
-            string id = "t" + focusCounter++;
-            AddFocusItem(GUILayoutUtility.GetLastRect(), id, () => onChange(!value));
+            string id = focusScope + ":t" + focusCounter++;
+            AddFocusItem(GUILayoutUtility.GetLastRect(), id, () => onChange(!value), defaultFocus);
             return next;
         }
 
-        private void ConfirmBoardCell(Cell target) {
-            GameEngine e = engine;
-            bool actionable = false;
-            if (e != null && !paused && !showHelp && !spinning) {
-                switch (e.phase) {
-                    case Phase.ChooseHero:
-                        actionable = target.heroes.Count > 0 && target.heroes[0].owner == e.current;
-                        break;
-                    case Phase.Move:
-                        actionable = e.Reachable(e.activeHero).ContainsKey(target) ||
-                            (target.heroes.Count > 0 && target.heroes[0] != e.activeHero &&
-                             e.board.AreAdjacent(target, e.activeHero.cell));
-                        break;
-                    case Phase.BattleEscape:
-                        actionable = e.EscapeReachable().ContainsKey(target);
-                        break;
-                }
-            }
-            if (actionable) {
-                CellClicked(target);
-                ShowFromLog();
-            } else {
-                // По полю в этой фазе ходить некуда — переносим фокус на кнопки (к вертушке).
-                FocusPanelControls();
-            }
-        }
-
-        private void FocusPanelControls() {
-            FocusItem button = focusItems.FirstOrDefault(i => i.cell == null && i.primaryPanel)
-                ?? focusItems.FirstOrDefault(i => i.cell == null);
-            if (button != null) focusedId = button.id;
-        }
-
         private void RegisterBoardFocus() {
+            var allowed = AllowedBoardCells();
+            if (allowed.Count == 0) return;
             Camera camera = GetComponent<Camera>();
-            foreach (Cell cell in engine.board.cells) {
+            bool first = true;
+            foreach (var pair in allowed.OrderBy(p => engine.phase == Phase.Move && p.Key == engine.activeHero.cell ? int.MaxValue : p.Value.Length)) {
+                Cell cell = pair.Key;
                 Vector3 bottomLeft = camera.WorldToScreenPoint(new Vector3(cell.x - 0.5f, cell.y - 0.5f, 0f));
                 Vector3 topRight = camera.WorldToScreenPoint(new Vector3(cell.x + 0.5f, cell.y + 0.5f, 0f));
                 float x = Mathf.Min(bottomLeft.x, topRight.x);
-                float topEdge = Mathf.Max(bottomLeft.y, topRight.y);
-                // Как и у кнопок: начало координат слева сверху, ось Y направлена вниз.
-                float y = Screen.height - topEdge;
+                float y = Screen.height - Mathf.Max(bottomLeft.y, topRight.y);
                 float w = Mathf.Abs(topRight.x - bottomLeft.x);
                 float h = Mathf.Abs(topRight.y - bottomLeft.y);
-                Cell target = cell;
                 focusItems.Add(new FocusItem {
                     id = "cell:" + cell.x + ":" + cell.y,
                     rect = new Rect(x, y, w, h),
-                    action = () => ConfirmBoardCell(target),
-                    cell = target
+                    action = () => CellClicked(cell),
+                    cell = cell,
+                    defaultFocus = first
                 });
+                first = false;
             }
         }
 
-        private void EnsureFocusPixel() {
+        private void DrawBars(Rect r) {
             if (focusPixel == null) {
                 focusPixel = new Texture2D(1, 1);
                 focusPixel.SetPixel(0, 0, Color.white);
                 focusPixel.Apply();
             }
-        }
-
-        private void DrawBars(Rect r) {
-            EnsureFocusPixel();
             Color previous = GUI.color;
-            GUI.color = new Color(1f, 0.85f, 0.2f, Mathf.PingPong(Time.unscaledTime * 2f, 0.4f) + 0.6f);
+            GUI.color = new Color(1f, 1f, 1f, Mathf.PingPong(Time.unscaledTime * 2f, 0.3f) + 0.7f);
             const float t = 3f;
             GUI.DrawTexture(new Rect(r.xMin - t, r.yMin - t, r.width + 2 * t, t), focusPixel);
             GUI.DrawTexture(new Rect(r.xMin - t, r.yMax, r.width + 2 * t, t), focusPixel);
@@ -594,16 +715,11 @@ namespace Zombies {
             GUI.color = previous;
         }
 
-        private void DrawLocalOutline(Rect localRect) {
-            DrawBars(localRect);
-        }
-
         private void DrawFocusOutline() {
-            if (!remoteMode) return;
             EnsureValidFocus();
+            if (!remoteMode || Event.current.type != EventType.Repaint) return;
             FocusItem item = FindFocused();
             if (item == null || item.cell == null) return;
-            // Прямоугольник клетки в пикселях с началом сверху → виртуальные координаты OnGUI (начало сверху).
             float scale = UiScale;
             Rect r = item.rect;
             DrawBars(new Rect(r.x / scale, r.y / scale, r.width / scale, r.height / scale));
@@ -612,29 +728,23 @@ namespace Zombies {
         // ---------- Фишки ----------
 
         private static void MoveTowards(GameObject token, Cell cell, float z, float dx = 0f) {
-            Vector3 target = CellPositionOf(cell, z);
+            Vector3 target = new Vector3(cell.x, cell.y, z);
             target.x += dx;
             token.transform.position = Vector3.MoveTowards(token.transform.position, target, 8f * Time.deltaTime);
         }
 
-        private static Vector3 CellPositionOf(Cell cell, float z) {
-            return new Vector3(cell.x, cell.y, z);
-        }
-
         private void SyncTokens() {
-            // Герои и монстры плавно двигаются к своей клетке.
             foreach (Hero hero in engine.players.SelectMany(p => p.heroes)) {
                 GameObject token;
                 bool exists = heroTokens.TryGetValue(hero, out token) && token != null;
                 if (!exists && hero.alive) {
-                    token = Art.Quad(HeroSprites[(int)hero.def.id], CellPositionOf(hero.cell, -0.4f), 0.9f, Color.white, hero.def.name);
+                    token = Art.Quad(HeroSprites[(int)hero.def.id], new Vector3(hero.cell.x, hero.cell.y, -0.4f), 0.9f, Color.white, hero.def.name);
                     heroTokens[hero] = token;
                 } else if (exists && !hero.alive) {
                     Destroy(token);
                     heroTokens.Remove(hero);
                 }
                 if (token != null) {
-                    // Несколько героев на одной клетке стоят рядом, а не друг на друге.
                     List<Hero> here = hero.cell.heroes.Where(h => h.alive).ToList();
                     float size = here.Count > 1 ? 0.55f : 0.9f;
                     float dx = here.Count > 1 ? (here.IndexOf(hero) - (here.Count - 1) / 2f) * 0.4f : 0f;
@@ -652,16 +762,15 @@ namespace Zombies {
             foreach (Monster monster in engine.monsters) {
                 GameObject token;
                 if (!monsterTokens.TryGetValue(monster, out token) || token == null) {
-                    // Монстры ближе к камере, чем герои: при нападении карточка монстра накрывает героя.
-                    token = Art.Quad(MonsterSprite(monster.kind), CellPositionOf(monster.cell, -0.5f), 0.95f, Color.white, monster.name);
+                    token = Art.Quad(MonsterSprite(monster.kind), new Vector3(monster.cell.x, monster.cell.y, -0.5f), 0.95f, Color.white, monster.name);
                     monsterTokens[monster] = token;
                 }
                 MoveTowards(token, monster.cell, -0.5f);
             }
             SyncCellTokens(cardTokens, engine.board.cells.Where(c => c.HasClosedCard),
-                c => Art.Quad("card", CellPositionOf(c, -0.3f), 0.7f, Color.white, "Card"));
+                c => Art.Quad("card", new Vector3(c.x, c.y, -0.3f), 0.7f, Color.white, "Card"));
             SyncCellTokens(lootTokens, engine.board.cells.Where(c => c.HasLoot),
-                c => Art.Quad("gold", CellPositionOf(c, -0.2f), 0.5f, Color.white, "Loot"));
+                c => Art.Quad("gold", new Vector3(c.x, c.y, -0.2f), 0.5f, Color.white, "Loot"));
         }
 
         private static void SyncCellTokens(Dictionary<Cell, GameObject> tokens, IEnumerable<Cell> cells,
@@ -681,58 +790,47 @@ namespace Zombies {
             }
         }
 
-        // ---------- Клики ----------
+        private void ClearRouteOverlays() {
+            foreach (GameObject go in routeOverlays.Values) {
+                if (go != null) Destroy(go);
+            }
+            routeOverlays.Clear();
+        }
 
-        public void CellClicked(Cell cell) {
-            if (engine == null || paused || showHelp || spinning) return;
-            GameEngine e = engine;
-            tradePartner = null;
-            switch (e.phase) {
-                case Phase.ChooseHero:
-                    if (cell.heroes.Count > 0 && cell.heroes[0].owner == e.current) e.ChooseHero(cell.heroes[0]);
-                    break;
-                case Phase.Move:
-                    if (e.Reachable(e.activeHero).ContainsKey(cell)) {
-                        e.MoveHeroTo(cell);
-                        ShowFromLog();
-                    } else {
-                        // Клик по соседнему герою — обмен вещами.
-                        Hero other = cell.heroes.Count > 0 ? cell.heroes[0] : null;
-                        if (other != null && other.alive && other != e.activeHero && e.board.AreAdjacent(other.cell, e.activeHero.cell)) {
-                            tradePartner = other;
-                        }
-                    }
-                    break;
-                case Phase.BattleEscape:
-                    if (e.EscapeReachable().ContainsKey(cell)) {
-                        e.EscapeTo(cell);
-                        ShowFromLog();
-                    }
-                    break;
+        private void SyncRouteOverlays() {
+            var allowed = AllowedBoardCells();
+            var pathCells = new HashSet<Cell>();
+            if (hoveredCell != null && allowed.ContainsKey(hoveredCell)) {
+                foreach (Cell step in allowed[hoveredCell].Skip(1)) pathCells.Add(step);
+                pathCells.Add(hoveredCell);
+            }
+            var stale = routeOverlays.Keys.Where(c => !allowed.ContainsKey(c)).ToList();
+            foreach (Cell cell in stale) {
+                if (routeOverlays[cell] != null) Destroy(routeOverlays[cell]);
+                routeOverlays.Remove(cell);
+            }
+            foreach (Cell cell in allowed.Keys) {
+                GameObject overlay;
+                if (!routeOverlays.TryGetValue(cell, out overlay) || overlay == null) {
+                    overlay = new GameObject("RouteOverlay");
+                    overlay.layer = 2;
+                    overlay.AddComponent<MeshFilter>().mesh = Art.QuadMesh();
+                    overlay.AddComponent<MeshRenderer>().material = new Material(Shader.Find("Zombies/Sprite"));
+                    overlay.transform.position = new Vector3(cell.x, cell.y, -0.09f);
+                    overlay.transform.localScale = new Vector3(0.94f, 0.94f, 1f);
+                    routeOverlays[cell] = overlay;
+                }
+                Color c = pathCells.Contains(cell) ? new Color(0.15f, 0.6f, 1f, 0.68f) : new Color(0.2f, 0.6f, 1f, 0.16f);
+                overlay.GetComponent<MeshRenderer>().material.color = c;
             }
         }
 
-        // ---------- Отрисовка ----------
-
-        private HashSet<Cell> highlightCells;
-        private Color highlightColor = MoveColor;
+        // ---------- Отрисовка поля и интерфейса ----------
 
         private void Repaint() {
             GameEngine e = engine;
-            HashSet<Cell> highlighted = null;
-            Color highlight = MoveColor;
-            highlightCells = null;
-            highlightColor = MoveColor;
-            if (e.phase == Phase.Move) {
-                highlighted = new HashSet<Cell>(e.Reachable(e.activeHero).Keys);
-            } else if (e.phase == Phase.BattleEscape) {
-                highlighted = new HashSet<Cell>(e.EscapeReachable().Keys);
-                highlight = EscapeColor;
-            }
-            highlightCells = highlighted;
-            highlightColor = highlight;
-            highlightPaths = e.phase == Phase.Move ? e.Reachable(e.activeHero)
-                : e.phase == Phase.BattleEscape ? e.EscapeReachable() : null;
+            Dictionary<Cell, Cell[]> paths = AllowedBoardCells();
+            HashSet<Cell> highlighted = paths.Count > 0 ? new HashSet<Cell>(paths.Keys) : null;
             foreach (Tile tile in alignTiles.tiles) {
                 Cell cell = tile.cell;
                 Color color = FloorColor;
@@ -740,101 +838,543 @@ namespace Zombies {
                 if (cell.isStart) color = StartColor;
                 if (cell.isCar) color = CarColor;
                 if (cell.HasClosedCard) color = CardColor;
-                if (highlighted != null && highlighted.Contains(cell)) {
-                    color = cell.monster != null ? TargetColor : highlight;
+                if (highlighted != null && highlighted.Contains(cell) && cell.monster != null && e.phase == Phase.Move) {
+                    color = TargetColor;
                 }
                 tile.SetColor(color);
-                Color tint = highlighted != null && highlighted.Contains(cell) ? highlight : Color.white;
-                // Маршрут до клетки под курсором подсвечивается ярче.
-                if (hoveredCell != null && highlightPaths != null && highlightPaths.ContainsKey(hoveredCell) &&
-                    System.Array.IndexOf(highlightPaths[hoveredCell], cell) >= 0) {
-                    tint = new Color(1f, 1f, 0.45f);
-                }
-                tile.transform.Find("Floor").GetComponent<MeshRenderer>().material.color = tint;
+                Transform floor = tile.transform.Find("Floor");
+                if (floor != null) floor.GetComponent<MeshRenderer>().material.color = Color.white;
                 for (int s = 0; s < 4; s++) {
                     var side = (Side)s;
                     Opening opening = cell.openings[s];
-                    if (opening == Opening.None) continue;
-                    // Каждое отверстие красится один раз — со стороны севера/запада.
-                    if (side == Side.South || side == Side.East) continue;
+                    if (opening == Opening.None || side == Side.South || side == Side.East) continue;
                     alignTiles.SetWallColor(cell, side, cell.boarded[s] ? BoardedColor
                         : opening == Opening.Door ? DoorColor : opening == Opening.Window ? WindowColor : WallColor);
                 }
             }
         }
 
-        private void LateUpdate() {
-            if (engine == null) return;
-            Repaint();
-            // Подсветка ложится и на лежащие на клетке карточки.
-            foreach (var pair in cardTokens.Concat(lootTokens)) {
-                Cell cell = pair.Key;
-                bool lit = highlightCells != null && highlightCells.Contains(cell);
-                pair.Value.GetComponent<MeshRenderer>().material.color = lit ? highlightColor : Color.white;
-            }
-        }
-
-        // ---------- Интерфейс ----------
-
         private void OnGUI() {
             EnsureStyles();
             focusItems.Clear();
             focusCounter = 0;
+            focusScope = CurrentModal().ToString() + (engine != null ? ((int)engine.phase).ToString() : "");
             float scale = UiScale;
-            // Всё рисуется в «виртуальных» координатах, потом увеличивается.
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
+
             if (screen == GameScreen.Menu) {
                 DrawMenu();
+                if (showHelp) {
+                    focusItems.Clear();
+                    DrawHelp();
+                }
                 DrawFocusOutline();
                 return;
             }
             if (engine == null) return;
-            GameEngine e = engine;
+
+            if (Event.current.type == EventType.Repaint) DrawTargetMarkers();
+            DrawBoardLabels();
+            DrawBoardStatusHint();
+            DrawLeftInventory();
+            RegisterBoardFocus();
+
+            // Справа — только журнал событий.
             float width = Screen.width / scale;
             float height = Screen.height / scale;
-            float panelWidth = Mathf.Min(460f, width * 0.34f);
+            float panelWidth = Mathf.Min(PanelWidth, width);
             var panel = new Rect(width - panelWidth, 0, panelWidth, height);
-            bool overlay = paused || showHelp;
-            // Подписи под фигурками рисуются раньше панели: панель перекрывает те,
-            // что у правого края поля, а внутри области панели их обрезало бы.
-            if (!overlay) DrawBoardLabels(e);
-            if (!overlay) RegisterBoardFocus();
             GUI.Box(panel, GUIContent.none, boxStyle);
-            areaWidth = panel.width - 24;
-            GUILayout.BeginArea(new Rect(panel.x + 12, 10, areaWidth, panel.height - 20));
-            DrawHeader(e);
-            DrawSpinner(e);
-            if (!overlay && !spinning) {
-                DrawPhaseControls(e);
-                DrawHeroes(e);
-                GUILayout.Space(6);
-                DrawCellHint(e);
-                if (showLog) DrawLog(e);
+            GUILayout.BeginArea(new Rect(panel.x + 10, 10, panel.width - 20, panel.height - 20));
+            GUILayout.Label("<b>Журнал событий</b>", labelStyle);
+            GUILayout.Space(4);
+            if (seenLogCount != engine.log.Count) {
+                seenLogCount = engine.log.Count;
+                logScroll.y = float.MaxValue;
             }
-            GUILayout.FlexibleSpace();
-            GUILayout.BeginHorizontal();
-            if (FocusButton("Меню", smallButtonStyle, () => paused = !paused, !overlay)) paused = !paused;
-            if (!overlay && FocusButton(showLog ? "Скрыть журнал" : "Журнал", smallButtonStyle, () => showLog = !showLog)) showLog = !showLog;
-            GUILayout.EndHorizontal();
+            logScroll = GUILayout.BeginScrollView(logScroll, GUILayout.ExpandHeight(true));
+            foreach (string line in engine.log.Skip(System.Math.Max(0, engine.log.Count - 80))) {
+                GUILayout.Label(line, logStyle);
+            }
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
 
-            if (paused || showHelp) focusItems.Clear();
-            if (paused) DrawPause();
-            if (showHelp) DrawHelp();
+            Modal modal = CurrentModal();
+            if (modal != Modal.None) {
+                focusItems.Clear();
+                switch (modal) {
+                    case Modal.Pause: DrawPause(); break;
+                    case Modal.Help: DrawHelp(); break;
+                    case Modal.GameOver: DrawGameOver(); break;
+                    case Modal.Zombie: DrawZombieWindow(); break;
+                    case Modal.Death: DrawDeathWindow(); break;
+                    case Modal.Kill: DrawKillWindow(); break;
+                    case Modal.Pickup: DrawPickupWindow(); break;
+                    case Modal.AfterMove: DrawAfterMoveWindow(); break;
+                    case Modal.Turn: DrawTurnWindow(); break;
+                }
+            }
             DrawFocusOutline();
         }
 
-        // ---------- Меню, пауза, справка ----------
+        private static Color PlayerColor(int index) {
+            switch (index % 5) {
+                case 0: return new Color(1f, 0.88f, 0.3f);
+                case 1: return new Color(0.35f, 0.9f, 1f);
+                case 2: return new Color(1f, 0.45f, 0.85f);
+                case 3: return new Color(0.55f, 1f, 0.4f);
+                default: return new Color(1f, 0.62f, 0.25f);
+            }
+        }
+
+        private void DrawBoardLabels() {
+            Camera camera = GetComponent<Camera>();
+            float scale = UiScale;
+            var cells = engine.players.SelectMany(p => p.heroes).Where(h => h.alive).Select(h => h.cell)
+                .Concat(engine.monsters.Select(m => m.cell)).Distinct();
+            foreach (Cell cell in cells) {
+                var parts = new List<string>();
+                var heroes = cell.heroes.Where(h => h.alive).ToList();
+                if (cell.monster != null) parts.Add(cell.monster.name);
+                parts.AddRange(heroes.Select(h => "И" + (h.owner.index + 1) + ": " + h.def.name + " · " + h.lives));
+                if (parts.Count == 0) continue;
+                bool active = engine.activeHero != null && cell == engine.activeHero.cell;
+                int distinctOwners = heroes.Select(h => h.owner).Distinct().Count();
+                Color textColor = heroes.Count > 0 && distinctOwners == 1 ? PlayerColor(heroes[0].owner.index) : Color.white;
+                DrawTag(string.Join("  ", parts), new Vector3(cell.x, cell.y - 0.52f, 0f), camera, scale,
+                    Mathf.Max(110, 24 + parts.Sum(x => x.Length) * 9), active, textColor);
+            }
+        }
+
+        private void DrawTag(string text, Vector3 world, Camera camera, float scale, float width, bool active, Color textColor) {
+            Vector3 screen = camera.WorldToScreenPoint(world);
+            if (screen.z < 0) return;
+            float fieldLeft = camera.rect.x * Screen.width / scale;
+            float fieldWidth = camera.rect.width * Screen.width / scale;
+            float x = Mathf.Clamp(screen.x / scale - width / 2, fieldLeft, fieldLeft + fieldWidth - width);
+            float y = Mathf.Clamp((Screen.height - screen.y) / scale, 0f, Screen.height / scale - 22f);
+            Color color = GUI.color;
+            Color previousText = tagStyle.normal.textColor;
+            tagStyle.normal.textColor = textColor;
+            if (active) GUI.color = new Color(1f, 1f, 0.85f);
+            GUI.Label(new Rect(x, y, width, 22), text, tagStyle);
+            tagStyle.normal.textColor = previousText;
+            GUI.color = color;
+        }
+
+        private void DrawTargetMarkers() {
+            var allowed = AllowedBoardCells();
+            if (allowed.Count == 0 || ModalAtBoard() != Modal.None) return;
+            Camera camera = GetComponent<Camera>();
+            float scale = UiScale;
+            if (focusPixel == null) {
+                focusPixel = new Texture2D(1, 1);
+                focusPixel.SetPixel(0, 0, Color.white);
+                focusPixel.Apply();
+            }
+            foreach (Cell cell in allowed.Keys) {
+                Vector3 bottomLeft = camera.WorldToScreenPoint(new Vector3(cell.x - 0.48f, cell.y - 0.48f, 0f));
+                Vector3 topRight = camera.WorldToScreenPoint(new Vector3(cell.x + 0.48f, cell.y + 0.48f, 0f));
+                float x = Mathf.Min(bottomLeft.x, topRight.x) / scale;
+                float y = (Screen.height - Mathf.Max(bottomLeft.y, topRight.y)) / scale;
+                Rect r = new Rect(x, y, Mathf.Abs(topRight.x - bottomLeft.x) / scale, Mathf.Abs(topRight.y - bottomLeft.y) / scale);
+                Color previous = GUI.color;
+                GUI.color = new Color(0.3f, 0.85f, 1f, 0.8f);
+                const float t = 2.5f;
+                GUI.DrawTexture(new Rect(r.xMin, r.yMin, r.width, t), focusPixel);
+                GUI.DrawTexture(new Rect(r.xMin, r.yMax - t, r.width, t), focusPixel);
+                GUI.DrawTexture(new Rect(r.xMin, r.yMin, t, r.height), focusPixel);
+                GUI.DrawTexture(new Rect(r.xMax - t, r.yMin, t, r.height), focusPixel);
+                GUI.color = previous;
+            }
+        }
+
+        private void DrawBoardStatusHint() {
+            GameEngine e = engine;
+            if (e.phase == Phase.GameOver) return;
+            float scale = UiScale;
+            string text = "<b>Раунд " + e.round + "\n" + e.current.name + "</b>";
+            float boxH = 96;
+            if (e.phase == Phase.Move && e.activeHero != null) {
+                int steps = Mathf.Max(0, e.Steps(e.activeHero));
+                text += "\n" + e.activeHero.def.name + ": " + steps + " шаг(а)";
+                text += e.Reachable(e.activeHero).Count > 0
+                    ? "\nСиний путь — идти\n«Своя» — стоять"
+                    : "\nХодов нет — клик\nпо своей клетке";
+                boxH = 150;
+            } else if (e.phase == Phase.BattleEscape) {
+                text += "\nПобег — выбери\nсиний путь";
+                boxH = 126;
+            }
+            statusBoxHeight = boxH;
+            GUI.Box(new Rect(8, 10, HudMargin - 16, boxH), text, boxStyle);
+        }
+
+
+
+        private void DrawLeftInventory() {
+            float scale = UiScale;
+            float startY = 18 + statusBoxHeight;
+            float available = Screen.height / scale - startY - 12f;
+            if (available < 60) return;
+            float width = HudMargin - 16f;
+            GUI.Box(new Rect(8, startY, width, available), GUIContent.none, boxStyle);
+
+            float x0 = 15f;
+            float innerWidth = width - 14f;
+            float y = startY + 10f;
+            float bottomLimit = startY + available - 12f;
+            GUI.Label(new Rect(x0, y, innerWidth, 24), "<b>Вещи у героев:</b>", inventoryStyle);
+            y += 28f;
+
+            foreach (Hero hero in engine.players.SelectMany(p => p.heroes).Where(h => h.alive)) {
+                if (y + 26 > bottomLimit) break;
+                Color previousText = inventoryStyle.normal.textColor;
+                inventoryStyle.normal.textColor = PlayerColor(hero.owner.index);
+                GUI.Label(new Rect(x0, y, innerWidth, 22),
+                    "И" + (hero.owner.index + 1) + " " + hero.def.name + " · " + hero.lives + " ж.", inventoryStyle);
+                inventoryStyle.normal.textColor = previousText;
+                y += 24f;
+
+                if (hero.items.Count == 0) {
+                    y += 6f;
+                    continue;
+                }
+                int col = 0;
+                foreach (Card item in hero.items) {
+                    if (y + 26 > bottomLimit) break;
+                    Texture2D icon = Art.Texture(ItemIcon(item.kind));
+                    if (icon != null) {
+                        GUI.DrawTexture(new Rect(x0 + col * 27f, y, 24, 24), icon);
+                    } else {
+                        GUI.Label(new Rect(x0 + col * 27f, y - 4, 26, 24), "?", inventoryStyle);
+                    }
+                    col++;
+                    if (col >= 7) {
+                        col = 0;
+                        y += 27f;
+                    }
+                }
+                if (col > 0) y += 30f;
+                else y += 4f;
+            }
+        }
+
+        private void CenterBox(float boxWidth, float boxHeight, System.Action content, bool dimField = true) {
+            float width = Screen.width / UiScale;
+            float height = Screen.height / UiScale;
+            GUI.Box(new Rect(0, 0, width, height), GUIContent.none, dimField ? overlayStyle : boxStyle);
+            boxWidth = Mathf.Min(boxWidth, width - 30f);
+            boxHeight = Mathf.Min(boxHeight, height - 20f);
+            var box = new Rect((width - boxWidth) / 2f, Mathf.Max(10f, (height - boxHeight) / 2f), boxWidth, boxHeight);
+            GUI.Box(box, GUIContent.none, cardStyle);
+            GUILayout.BeginArea(new Rect(box.x + 20, box.y + 16, box.width - 40, box.height - 32));
+            content();
+            GUILayout.EndArea();
+        }
+
+        private void DrawDialAndCard(Rect row) {
+            const float dialSize = 132f;
+            float x = row.x + 6f;
+            float y = row.y;
+            Rect dialRect = new Rect(x, y, dialSize, dialSize);
+            Texture2D dialTexture = Art.Ui("dial");
+            if (dialTexture != null) GUI.DrawTexture(dialRect, dialTexture);
+            Vector2 pivot = new Vector2(dialRect.x + dialRect.width / 2f, dialRect.y + dialRect.height / 2f);
+            int frame = ((int)Mathf.Round(arrowAngle / 5f) % 72 + 72) % 72;
+            Texture2D arrowTexture = Art.Ui("Arrow/arrow_" + frame.ToString("00"));
+            if (arrowTexture != null) GUI.DrawTexture(new Rect(pivot.x - 35, pivot.y - 35, 70, 70), arrowTexture);
+
+            Event current = Event.current;
+            if (current.type == EventType.MouseDown && dialRect.Contains(current.mousePosition) && CanSpin) {
+                SpinAction();
+                current.Use();
+            }
+
+            if (spinning || !string.IsNullOrEmpty(eventTitle)) {
+                Rect card = new Rect(x + dialSize + 14f, y, row.width - dialSize - 20f, dialSize);
+                GUI.Box(card, GUIContent.none, boxStyle);
+                float textX = card.x + 12f;
+                float textWidth = card.width - 24f;
+                if (eventIcon != null && !spinning) {
+                    GUI.DrawTexture(new Rect(card.x + 10f, card.y + 10f, 40, 40), eventIcon);
+                }
+                string title = spinning ? "Крутится…" : eventTitle;
+                float titleX = !spinning && eventIcon != null ? card.x + 58f : textX;
+                if (title.Length > 0) GUI.Label(new Rect(titleX, card.y + 12f, card.xMax - titleX - 8f, 34f), "<b>" + title + "</b>", labelStyle);
+                if (!spinning && eventDetail.Length > 0) {
+                    GUI.Label(new Rect(textX, card.y + 54f, textWidth, 72f), eventDetail, labelStyle);
+                }
+            }
+        }
+
+        private void DrawTurnWindow() {
+            GameEngine e = engine;
+            string title = e.phase == Phase.Battle
+                ? e.current.name + " · бой: " + (e.battle != null ? e.activeHero.def.name + " против " + e.battle.monster.name : "")
+                : e.phase == Phase.BattleEscape ? e.current.name + " · побег" : e.current.name + " ходит";
+            int heroesCount = e.phase == Phase.ChooseHero ? e.current.heroes.Count(h => h.alive) : 0;
+            Hero activeHero = e.activeHero;
+            bool battleExtras = e.phase == Phase.Battle && activeHero != null &&
+                (activeHero.Has(CardKind.Grenade) || activeHero.Has(CardKind.RocketLauncher));
+            bool rollExtras = e.phase == Phase.Roll && activeHero != null &&
+                (e.CanDriveAway(activeHero) || activeHero.Has(CardKind.Boards) || activeHero.cell.boarded.Any(b => b));
+            float height = e.phase == Phase.ChooseHero ? Mathf.Max(230, 130 + heroesCount * 56)
+                : e.phase == Phase.Move || e.phase == Phase.BattleEscape ? 365
+                : 355 + (e.phase == Phase.Battle ? 52 : 0) + (battleExtras ? 46 : 0) + (rollExtras ? 96 : 0);
+            CenterBox(570, height, () => {
+                GUILayout.Label(title, titleStyle);
+                if (e.phase == Phase.ChooseHero) {
+                    GUILayout.Label("Выберите героя:", subtitleStyle);
+                    bool first = true;
+                    foreach (Hero candidate in e.current.heroes.Where(h => h.alive)) {
+                        Hero pick = candidate;
+                        string buttonText = pick.owner.name + ": " + pick.def.name + " (" + pick.lives + " ж.) — клетка " +
+                            (pick.cell.x + 1) + "," + (pick.cell.y + 1);
+                        if (FocusButton(buttonText, buttonStyle, () => e.ChooseHero(pick), true, first)) e.ChooseHero(pick);
+                        first = false;
+                    }
+                    return;
+                }
+
+                Rect row = GUILayoutUtility.GetRect(530, 136);
+                DrawDialAndCard(row);
+                if (e.phase == Phase.Battle && activeHero != null) {
+                    GUILayout.Label("<b>Холодное оружие:</b> " + WeaponNames(activeHero.items.Where(c => c.kind.IsMelee())), labelStyle);
+                    GUILayout.Label("<b>Огнестрельное:</b> " + WeaponNames(activeHero.items.Where(c => c.kind.IsRanged())), labelStyle);
+                }
+                GUILayout.Space(6);
+
+                if (e.phase == Phase.Move || e.phase == Phase.BattleEscape) {
+                    if (spinning) {
+                        GUILayout.Label("Стрелка останавливается…", subtitleStyle);
+                    } else if (e.phase == Phase.Move) {
+                        int moves = e.Reachable(e.activeHero).Count;
+                        System.Action go = () => {
+                            moveDialogConfirmed = true;
+                            if (e.Reachable(e.activeHero).Count == 0) e.Stay();
+                        };
+                        string label = moves > 0 ? "Перейти на поле (" + Mathf.Max(0, e.Steps(e.activeHero)) + " шаг.)" : "Остаться на месте";
+                        if (FocusButton(label, menuButtonStyle, go, true, true)) go();
+                    } else {
+                        if (FocusButton("Выбрать клетку побега", menuButtonStyle, () => moveDialogConfirmed = true, true, true)) moveDialogConfirmed = true;
+                    }
+                    return;
+                }
+
+                if (e.phase == Phase.Roll || e.phase == Phase.Battle) {
+                    if (FocusButton(e.phase == Phase.Battle ? "Крутить в бою" : "Крутить вертушку", menuButtonStyle, SpinAction, true, true)) SpinAction();
+                }
+                if (e.phase == Phase.Battle && e.battle != null) {
+                    Hero hero = e.activeHero;
+                    if (hero.Has(CardKind.Grenade) && e.battle.monster.kind != CardKind.Boss) {
+                        System.Action useGrenade = () => { e.UseGrenade(); TrackZombiePhase(true); };
+                        if (FocusButton("Бросить гранату", buttonStyle, useGrenade)) useGrenade();
+                    }
+                    if (hero.Has(CardKind.RocketLauncher) && e.battle.monster.kind == CardKind.Boss) {
+                        System.Action useRocket = () => { e.UseRocketLauncher(); TrackZombiePhase(true); };
+                        if (FocusButton("Применить гранатомёт", buttonStyle, useRocket)) useRocket();
+                    }
+                }
+                if (e.phase == Phase.Roll && e.activeHero != null) {
+                    Hero hero = e.activeHero;
+                    if (e.CanDriveAway(hero)) {
+                        if (FocusButton("Уехать всем, кто у машины", buttonStyle, () => e.DriveAway(false))) e.DriveAway(false);
+                        if (FocusButton("Уехать одному", buttonStyle, () => e.DriveAway(true))) e.DriveAway(true);
+                    }
+                    for (int s = 0; s < 4; s++) {
+                        Side side = (Side)s;
+                        if (hero.Has(CardKind.Boards) && e.CanBoard(hero, side)) {
+                            if (FocusButton("Забить " + GameEngine.OpeningName(hero.cell.openings[s]) + " (" + SideShort(side) + ")", smallButtonStyle, () => e.NailBoard(side))) e.NailBoard(side);
+                        }
+                    }
+                    for (int s = 0; s < 4; s++) {
+                        Side side = (Side)s;
+                        if (hero.cell.boarded[s]) {
+                            if (FocusButton("Отодрать доски (" + SideShort(side) + ")", smallButtonStyle, () => e.PryBoard(side))) e.PryBoard(side);
+                        }
+                    }
+                }
+            });
+        }
+
+        private void DrawAfterMoveWindow() {
+            GameEngine e = engine;
+            Hero hero = e.activeHero;
+            var sides = new List<Side>();
+            if (hero != null) {
+                for (int s = 0; s < 4; s++) {
+                    if (e.CanBoard(hero, (Side)s)) sides.Add((Side)s);
+                }
+            }
+            int boardsCount = hero != null ? hero.items.Count(c => c.kind == CardKind.Boards) : 0;
+            float height = 215 + sides.Count * 44 + (boardsCount == 0 ? 30 : 0);
+            CenterBox(560, height, () => {
+                GUILayout.Label("Перед концом хода", titleStyle);
+                string who = hero != null ? hero.def.name : "";
+                GUILayout.Label(who + " · досок в руках: " + boardsCount, subtitleStyle);
+                GUILayout.Space(8);
+                if (FocusButton("Завершить ход", menuButtonStyle, () => e.FinishMove(), true, true)) e.FinishMove();
+                foreach (Side side in sides) {
+                    if (boardsCount == 0) break;
+                    string label = "Забить " + GameEngine.OpeningName(hero.cell.openings[(int)side]) + " — " + SideName(side);
+                    if (FocusButton(label, buttonStyle, () => e.NailBoard(side))) e.NailBoard(side);
+                }
+            });
+        }
+
+        private static string SideName(Side side) {
+            switch (side) {
+                case Side.North: return "север";
+                case Side.South: return "юг";
+                case Side.East: return "восток";
+                default: return "запад";
+            }
+        }
+
+        private static string WeaponNames(IEnumerable<Card> weapons) {
+            var groups = weapons.GroupBy(w => w.Title).Select(g => g.Count() > 1 ? g.Key + " ×" + g.Count() : g.Key).ToList();
+            return groups.Count == 0 ? "нет" : string.Join(", ", groups);
+        }
+
+        private static string SideShort(Side side) {
+            switch (side) {
+                case Side.North: return "С";
+                case Side.South: return "Ю";
+                case Side.East: return "В";
+                default: return "З";
+            }
+        }
+
+        private void DrawZombieWindow() {
+            CenterBox(570, 355, () => {
+                GUILayout.Label("Ходят зомби", titleStyle);
+                Rect row = GUILayoutUtility.GetRect(530, 136);
+                float x = row.x + 6f;
+                Texture2D dialTexture = Art.Ui("dial");
+                if (dialTexture != null) GUI.DrawTexture(new Rect(x, row.y, 132, 132), dialTexture);
+                Vector2 pivot = new Vector2(x + 66f, row.y + 66f);
+                int frame = ((int)Mathf.Round(arrowAngle / 5f) % 72 + 72) % 72;
+                Texture2D arrowTexture = Art.Ui("Arrow/arrow_" + frame.ToString("00"));
+                if (arrowTexture != null) GUI.DrawTexture(new Rect(pivot.x - 35, pivot.y - 35, 70, 70), arrowTexture);
+
+                string summary = zombieLines.Count > 0 ? string.Join("\n", zombieLines.Take(3)) : "Монстры остались на своих местах.";
+                GUI.Box(new Rect(x + 144f, row.y, row.width - 150f, 132f), GUIContent.none, boxStyle);
+                GUI.Label(new Rect(x + 154f, row.y + 8f, row.width - 170f, 118f), summary, labelStyle);
+
+                GUILayout.Space(10);
+                if (FocusButton(engine.phase == Phase.Battle ? "К бою" : "Продолжить", menuButtonStyle,
+                    () => zombieWindow = false, true, true)) zombieWindow = false;
+            });
+        }
+
+        private void DrawDeathWindow() {
+            CenterBox(520, 315, () => {
+                GUILayout.Label("Герой погиб!", titleStyle);
+                GUILayout.Space(4);
+                Rect row = GUILayoutUtility.GetRect(470, 80);
+                Texture2D skull = Art.Ui("skull") ?? Art.Texture("skull");
+                if (skull != null) GUI.DrawTexture(new Rect(row.x + 4, row.y, 64, 64), skull);
+                string text = deathPopupLines.Count > 0 ? string.Join("\n", deathPopupLines) : "Вещи остаются на клетке под охраной монстра.";
+                GUI.Label(new Rect(row.x + 80, row.y, row.width - 84, 100), text, labelStyle);
+                GUILayout.Label("Нажмите «Продолжить», чтобы увидеть следующий шаг партии.", hintStyle);
+                GUILayout.Space(10);
+                if (FocusButton("Продолжить", menuButtonStyle, () => deathWindowOpen = false, true, true)) deathWindowOpen = false;
+            });
+        }
+
+        private void DrawKillWindow() {
+            CenterBox(520, 305, () => {
+                GUILayout.Label("Монстр убит!", titleStyle);
+                GUILayout.Space(4);
+                Rect row = GUILayoutUtility.GetRect(470, 90);
+                if (killIcon != null) GUI.DrawTexture(new Rect(row.x + 4, row.y, 76, 76), killIcon);
+                string text = killPopupLines.Count > 0 ? string.Join("\n", killPopupLines) : "Монстр повержен.";
+                GUI.Label(new Rect(row.x + 92, row.y + 8, row.width - 96, 90), "<b>" + text + "</b>", labelStyle);
+                GUILayout.Label("Поле свободно — можно продолжать.", hintStyle);
+                GUILayout.Space(10);
+                if (FocusButton("Продолжить", menuButtonStyle, () => killWindowOpen = false, true, true)) killWindowOpen = false;
+            });
+        }
+
+        private static Texture2D IconForKillLine(string line) {
+            int marker = line.IndexOf(" убивает ");
+            string monsterName = marker >= 0 ? line.Substring(marker + " убивает ".Length).Trim() : "";
+            foreach (CardKind kind in System.Enum.GetValues(typeof(CardKind))) {
+                if (kind.IsMonster() && kind.Title() == monsterName) return Art.Texture(MonsterSprite(kind));
+            }
+            return Art.Ui("melee");
+        }
+
+        private void DrawPickupWindow() {
+            Texture2D icon = IconForLine(pickupPopupLines.Count > 0 ? pickupPopupLines[0] : "");
+            float height = Mathf.Min(430, 245 + pickupPopupLines.Count * 30);
+            CenterBox(520, height, () => {
+                GUILayout.Label("Находка!", titleStyle);
+                GUILayout.Space(4);
+                if (icon != null) {
+                    Rect row = GUILayoutUtility.GetRect(470, 64);
+                    GUI.DrawTexture(new Rect(row.x + 4, row.y, 60, 60), icon);
+                    string first = pickupPopupLines.Count > 0 ? pickupPopupLines[0] : "";
+                    GUI.Label(new Rect(row.x + 76, row.y + 8, row.width - 80, 56), "<b>" + first + "</b>", labelStyle);
+                    foreach (string extra in pickupPopupLines.Skip(1)) {
+                        GUILayout.Label(extra, labelStyle);
+                    }
+                } else {
+                    foreach (string line in pickupPopupLines) GUILayout.Label(line, labelStyle);
+                }
+                GUILayout.Space(10);
+                if (FocusButton("Взять и продолжить", menuButtonStyle, () => pickupWindowOpen = false, true, true)) pickupWindowOpen = false;
+            });
+        }
+
+        private static string ItemIcon(CardKind kind) {
+            switch (kind) {
+                case CardKind.Knife: return "knife";
+                case CardKind.Axe: return "axe";
+                case CardKind.Crossbow: return "crossbow";
+                case CardKind.Pistol:
+                case CardKind.Shotgun:
+                case CardKind.MachineGun: return "gun";
+                case CardKind.Grenade: return "grenade";
+                case CardKind.RocketLauncher: return "rocket";
+                case CardKind.Medkit: return "medkit";
+                case CardKind.Boards: return "boards";
+                case CardKind.Canister: return "canister";
+                case CardKind.Key: return "key";
+                default: return "card";
+            }
+        }
+
+        private static Texture2D IconForLine(string line) {
+            if (line.Contains("карточку персонажа")) return Art.Texture("card");
+            int colon = line.IndexOf(": ");
+            if (colon < 0) return Art.Texture("card");
+            string itemTitle = line.Substring(colon + 2).Split(',')[0].Trim();
+            foreach (CardKind kind in System.Enum.GetValues(typeof(CardKind))) {
+                if (kind.Title() == itemTitle) return Art.Texture(ItemIcon(kind));
+            }
+            return Art.Texture("card");
+        }
+
+        private void DrawGameOver() {
+            CenterBox(680, 360, () => {
+                GUILayout.Label("Игра окончена", titleStyle);
+                GUILayout.Label(engine.gameOverText, labelStyle);
+                GUILayout.Space(14);
+                if (FocusButton("Новая партия", menuButtonStyle, StartGame, true, true)) StartGame();
+                if (FocusButton("В главное меню", menuButtonStyle, () => { screen = GameScreen.Menu; engine = null; })) { screen = GameScreen.Menu; engine = null; }
+            });
+        }
 
         private void DrawMenu() {
             CenterBox(640, 680, () => {
                 GUILayout.Label("ЗОМБИ В ДОМЕ", titleStyle);
-                GUILayout.Label("Настольная игра для 2–5 игроков за одним компьютером", subtitleStyle);
+                GUILayout.Label("Настольная игра для 2–5 игроков за одним экраном", subtitleStyle);
                 GUILayout.Space(16);
                 GUILayout.Label("<b>Цель</b>", labelStyle);
-                GUILayout.Label("Найти в доме ключ и канистру с бензином и уехать на красном пикапе в углу поля. " +
-                    "Дом полон зомби — выживите и выберитесь.", labelStyle);
-                GUILayout.Space(16);
+                GUILayout.Label("Найти ключ и канистру и уехать на пикапе. Карточки лежат в доме и снаружи, зомби преследуют героев.", labelStyle);
+                GUILayout.Space(14);
                 GUILayout.Label("<b>Игроков:</b>", labelStyle);
                 GUILayout.BeginHorizontal();
                 for (int n = 2; n <= HeroDef.All.Length; n++) {
@@ -842,7 +1382,7 @@ namespace Zombies {
                     if (FocusToggle(playerCount == count, count.ToString(), toggleStyle, v => playerCount = count)) playerCount = count;
                 }
                 GUILayout.EndHorizontal();
-                GUILayout.Space(12);
+                GUILayout.Space(10);
                 GUILayout.Label("<b>Сложность:</b>", labelStyle);
                 GUILayout.BeginHorizontal();
                 foreach (DifficultyDef level in DifficultyDef.All) {
@@ -855,308 +1395,34 @@ namespace Zombies {
                 if (FocusButton("Начать игру", menuButtonStyle, StartGame, true, true)) StartGame();
                 if (FocusButton("Как играть", menuButtonStyle, () => showHelp = true)) showHelp = true;
                 if (FocusButton("Выход", menuButtonStyle, Quit)) Quit();
-            });
-            if (showHelp) {
-                focusItems.Clear();
-                DrawHelp();
-            }
+            }, false);
         }
 
         private void DrawPause() {
-            CenterBox(360, 340, () => {
+            CenterBox(380, 380, () => {
                 GUILayout.Label("Пауза", titleStyle);
                 GUILayout.Space(8);
                 if (FocusButton("Продолжить", menuButtonStyle, () => paused = false, true, true)) paused = false;
                 if (FocusButton("Как играть", menuButtonStyle, () => showHelp = true)) showHelp = true;
                 if (FocusButton("Новая партия", menuButtonStyle, StartGame)) StartGame();
-                if (FocusButton("В главное меню", menuButtonStyle, () => screen = GameScreen.Menu)) screen = GameScreen.Menu;
+                if (FocusButton("В главное меню", menuButtonStyle, () => { screen = GameScreen.Menu; })) screen = GameScreen.Menu;
                 if (FocusButton("Выход", menuButtonStyle, Quit)) Quit();
             });
         }
 
         private void DrawHelp() {
-            CenterBox(660, 620, () => {
+            CenterBox(680, 600, () => {
                 GUILayout.Label("Как играть", titleStyle);
-                GUILayout.Space(4);
-                GUILayout.Label(HelpText, labelStyle);
+                GUILayout.Label(
+                    "<b>Ход.</b> В окне вертушки нажмите «Крутить вертушку» (OK). Выпавшее число — шаги: доступные клетки слегка подсвечены синим, а путь и выбранная клетка — ярко-синим. Чтобы остаться на месте, кликните на клетку, где стоит ваш герой.\n" +
+                    "<b>Герои.</b> Если у вас несколько героев — сначала выберите одного кнопкой или зелёной клеткой.\n" +
+                    "<b>Карточки.</b> Встав на закрытую карточку, открываешь её: оружие, аптечка, доски или монстр. Ключ и канистра нужны для победы на машине.\n" +
+                    "<b>Аптечка.</b> Если укус обнуляет жизни — аптечка применяется сама и спасает героя.\n" +
+                    "<b>Зомби.</b> После героев каждый раунд ходят все монстры на поле и преследуют ближайших героев. Их шаг виден в окне «Ходят зомби» и в журнале справа. Доски замедляют монстров (3 шага на заколоченный проход).\n" +
+                    "<b>Пульт.</b> Стрелки — выбор клетки/кнопки, OK/Enter — действие, Пробел — крутить вертушку, Esc/Back — пауза или закрыть окно зомби.", labelStyle);
                 GUILayout.Space(8);
-                if (FocusButton("Назад", menuButtonStyle, () => showHelp = false)) showHelp = false;
+                if (FocusButton("Назад", menuButtonStyle, () => showHelp = false, true, true)) showHelp = false;
             });
-        }
-
-        /// <summary>Затемняет экран и рисует по центру окно с содержимым.</summary>
-        private void CenterBox(float boxWidth, float boxHeight, System.Action content) {
-            float width = Screen.width / UiScale;
-            float height = Screen.height / UiScale;
-            GUI.Box(new Rect(0, 0, width, height), GUIContent.none, boxStyle);
-            boxWidth = Mathf.Min(boxWidth, width - 30f);
-            var box = new Rect((width - boxWidth) / 2, Mathf.Max(10f, (height - boxHeight) / 2), boxWidth, boxHeight);
-            GUI.Box(box, GUIContent.none, cardStyle);
-            GUILayout.BeginArea(new Rect(box.x + 20, box.y + 16, box.width - 40, box.height - 32));
-            content();
-            GUILayout.EndArea();
-        }
-
-        private const string HelpText =
-            "<b>Ход.</b> Крутите вертушку — число на ней это шаги. Нажмите на зелёную клетку, и герой пройдёт.\n" +
-            "<b>Карточки.</b> Встав на закрытую карточку, вы её открываете: вещь, оружие или монстр. Сквозь закрытые пройти нельзя.\n" +
-            "<b>Бой.</b> Крутите вертушку, пока не убьёте монстра, не убежите или не погибнете:\n" +
-            "      зубы — укус, −1 жизнь;      бегущий человек — можно убежать;\n" +
-            "      клинки — бьёт холодное оружие (нож, топор, арбалет);      прицел — огнестрельное.\n" +
-            "<b>Взрывчатка</b> бьёт без вертушки: граната убивает любого, кроме Болотного ужаса — его берёт только гранатомёт.\n" +
-            "<b>Вещи.</b> Аптечка +1 жизни (у Насти +2). Досками заколачивают окна и двери. Соседям вещи можно передавать.\n" +
-            "<b>Герои.</b> Саша начинает с ножом, Надя — с пистолетом, у Бориса 5 жизней, Макс ходит на клетку дальше.\n" +
-            "<b>Погибший герой</b> не выбывает: после ходов героев монстры сами идут к живым героям. Зомби — на клетку медленнее, псы — быстрее.\n" +
-            "<b>Победа</b> — уехать с ключом и канистрой. Можно дождаться друзей, а можно уехать одному.\n" +
-            "Пробел — крутить вертушку, Esc — пауза.\n" +
-            "<b>Пульт и клавиатура (Android TV).</b> Стрелки на пульте — жёлтая рамка ходит по клеткам и кнопкам, " +
-            "OK / Enter — выбрать клетку или нажать кнопку (OK по полю вне фазы хода переносит фокус к «Крутить вертушку»), Back (Esc) — назад или пауза.";
-
-        // ---------- Панель игры ----------
-
-        private void DrawHeader(GameEngine e) {
-            string who = e.current.name;
-            if (e.activeHero != null) who += " — " + e.activeHero.def.name;
-            GUILayout.Label("<b>Раунд " + e.round + "</b> · ходит " + who, labelStyle);
-            GUILayout.Label("Сложность: " + e.level.name, hintStyle);
-            GUILayout.Space(2);
-        }
-
-        /// <summary>Циферблат со стрелкой и карточка события рядом.</summary>
-        private void DrawSpinner(GameEngine e) {
-            // В этой строке всё расставлено вручную: автоматическая раскладка
-            // не справляется с картинкой и подписями с переносом в одном ряду.
-            const float dial = 150f;
-            const float iconSize = 60f;
-            Rect row = GUILayoutUtility.GetRect(areaWidth, dial);
-            dialRect = new Rect(row.x, row.y, dial, dial);
-            Texture2D dialTexture = Art.Ui("dial");
-            if (dialTexture != null) GUI.DrawTexture(dialRect, dialTexture);
-            // Клик по циферблату крутит его.
-            Event current = Event.current;
-            if (!paused && !showHelp && current.type == EventType.MouseDown && dialRect.Contains(current.mousePosition) && CanSpin) {
-                SpinAction();
-                current.Use();
-            }
-            Vector2 pivot = new Vector2(dialRect.x + dialRect.width / 2, dialRect.y + dialRect.height / 2);
-            // Стрелка — заранее нарисованные кадры (каждые 5°).
-            int frame = ((int)Mathf.Round(arrowAngle / 5f) % 72 + 72) % 72;
-            Texture2D arrowTexture = Art.Ui("Arrow/arrow_" + frame.ToString("00"));
-            if (arrowTexture != null) GUI.DrawTexture(new Rect(pivot.x - 40, pivot.y - 40, 80, 80), arrowTexture);
-
-            Rect card = new Rect(row.x + dial + 8, row.y, row.width - dial - 8, dial);
-            GUI.Box(card, GUIContent.none, cardStyle);
-            float textX = card.x + 12;
-            float textWidth = card.width - 24;
-            if (eventIcon != null && !spinning) {
-                GUI.DrawTexture(new Rect(card.x + 12, card.y + (dial - iconSize) / 2, iconSize, iconSize), eventIcon);
-                textX = card.x + 12 + iconSize + 12;
-                textWidth = card.width - 24 - iconSize - 12;
-            }
-            string title = spinning ? "Крутится…" : eventTitle;
-            if (title.Length > 0) GUI.Label(new Rect(textX, card.y + 14, textWidth, 34), "<b>" + title + "</b>", eventTitleStyle);
-            if (!spinning && eventDetail.Length > 0) {
-                GUI.Label(new Rect(textX, card.y + 50, textWidth, dial - 56), eventDetail, labelStyle);
-            }
-
-            GUILayout.Space(2);
-            if (!paused && !showHelp) GUILayout.Label(PhaseHint(e), hintStyle);
-            GUILayout.Space(2);
-        }
-
-        private static string PhaseHint(GameEngine e) {
-            switch (e.phase) {
-                case Phase.Roll: return "Крутите вертушку: выпавшее число — шаги";
-                case Phase.ChooseHero: return "Нажмите на поле на героя, которым пойдёте";
-                case Phase.Move: return "Нажмите на зелёную клетку";
-                case Phase.Battle: return "Бой! Крутите вертушку";
-                case Phase.BattleEscape: return "Нажмите на голубую клетку, чтобы убежать";
-                case Phase.GameOver: return "Партия окончена — нажмите «Меню», чтобы начать новую";
-                default: return "";
-            }
-        }
-
-        /// <summary>Одна подпись на клетку, под фигурками: кто стоит и с сколькими жизнями.</summary>
-        private void DrawBoardLabels(GameEngine e) {
-            Camera camera = GetComponent<Camera>();
-            float scale = UiScale;
-            var cells = e.players.SelectMany(p => p.heroes).Where(h => h.alive).Select(h => h.cell)
-                .Concat(e.monsters.Select(m => m.cell)).Distinct();
-            foreach (Cell cell in cells) {
-                var parts = new List<string>();
-                if (cell.monster != null) parts.Add(cell.monster.name);
-                parts.AddRange(cell.heroes.Where(h => h.alive).Select(h => h.def.name + " · " + h.lives));
-                if (parts.Count == 0) continue;
-                bool active = e.activeHero != null && cell == e.activeHero.cell;
-                DrawTag(string.Join("   ", parts), new Vector3(cell.x, cell.y - 0.52f, 0f), camera, scale,
-                    Mathf.Max(96, 24 + parts.Sum(x => x.Length) * 8), active);
-            }
-        }
-
-        private void DrawTag(string text, Vector3 world, Camera camera, float scale, float width, bool active) {
-            Vector3 screen = camera.WorldToScreenPoint(world);
-            if (screen.z < 0) return;
-            // Подпись не должна вылезти за край экрана.
-            // Подпись не должна вылезти за край поля.
-            float fieldWidth = camera.rect.width * Screen.width / scale;
-            float x = Mathf.Clamp(screen.x / scale - width / 2, 0f, fieldWidth - width);
-            float y = Mathf.Clamp((Screen.height - screen.y) / scale, 0f, Screen.height / scale - 22f);
-            var position = new Vector2(x, y);
-            Color color = GUI.color;
-            if (active) GUI.color = new Color(1f, 0.95f, 0.5f);
-            GUI.Label(new Rect(position.x, position.y, width, 22), text, tagStyle);
-            GUI.color = color;
-        }
-
-        private void DrawPhaseControls(GameEngine e) {
-            Hero hero = e.activeHero;
-            switch (e.phase) {
-                case Phase.Roll:
-                    if (hero != null && FocusButton("Крутить вертушку", buttonStyle, SpinAction, true, false, true)) SpinAction();
-                    break;
-                case Phase.Move:
-                    if (FocusButton("Остаться на месте", buttonStyle, () => { e.Stay(); ShowFromLog(); })) { e.Stay(); ShowFromLog(); }
-                    break;
-                case Phase.Battle:
-                    GUILayout.Label("<b>Бой: " + hero.def.name + " против " + e.battle.monster.name + "</b>", labelStyle);
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label("Холодное:", labelStyle);
-                    GUILayout.Label(WeaponNames(hero.items.Where(c => c.kind.IsMelee())), labelStyle);
-                    GUILayout.EndHorizontal();
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label("Огнестрел:", labelStyle);
-                    GUILayout.Label(WeaponNames(hero.items.Where(c => c.kind.IsRanged())), labelStyle);
-                    GUILayout.EndHorizontal();
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label("Жизни:", labelStyle);
-                    GUILayout.Label(hero.lives + " из " + hero.def.lives, labelStyle);
-                    GUILayout.EndHorizontal();
-                    GUILayout.Space(4);
-                    if (FocusButton("Крутить вертушку", buttonStyle, SpinAction, true, false, true)) SpinAction();
-                    if (hero.Has(CardKind.Grenade) && e.battle.monster.kind != CardKind.Boss) {
-                        if (FocusButton("Бросаю гранату!", buttonStyle, () => { e.UseGrenade(); ShowFromLog(); })) { e.UseGrenade(); ShowFromLog(); }
-                    }
-                    if (hero.Has(CardKind.RocketLauncher) && e.battle.monster.kind == CardKind.Boss) {
-                        if (FocusButton("Применяю гранатомёт!", buttonStyle, () => { e.UseRocketLauncher(); ShowFromLog(); })) { e.UseRocketLauncher(); ShowFromLog(); }
-                    }
-                    break;
-            }
-            if (e.IsHeroTurn && hero != null) DrawHeroActions(e, hero);
-        }
-
-        private static string WeaponNames(IEnumerable<Card> weapons) {
-            var names = weapons.Select(c => c.Title).ToList();
-            return names.Count == 0 ? "нет" : string.Join(", ", names);
-        }
-
-        private void DrawHeroActions(GameEngine e, Hero hero) {
-            bool anyAction = hero.Has(CardKind.Medkit) || hero.Has(CardKind.Boards) ||
-                hero.cell.boarded.Any(b => b) || e.CanDriveAway(hero);
-            if (anyAction) GUILayout.Space(4);
-            if (hero.Has(CardKind.Medkit) && FocusButton("Аптечка: +" + hero.def.medkitBonus + " жизни", smallButtonStyle, () => { e.UseMedkit(hero); ShowFromLog(); })) { e.UseMedkit(hero); ShowFromLog(); }
-            for (int s = 0; s < 4; s++) {
-                var side = (Side)s;
-                string direction = DirectionName(side);
-                if (hero.cell.boarded[s]) {
-                    if (FocusButton("Отодрать доски (" + direction + ")", smallButtonStyle, () => { e.PryBoard(side); ShowFromLog(); })) { e.PryBoard(side); ShowFromLog(); }
-                } else if (hero.Has(CardKind.Boards) && e.CanBoard(hero, side)) {
-                    if (FocusButton("Забить " + GameEngine.OpeningName(hero.cell.openings[s]) + " (" + direction + ")", smallButtonStyle, () => { e.NailBoard(side); ShowFromLog(); })) { e.NailBoard(side); ShowFromLog(); }
-                }
-            }
-            if (e.CanDriveAway(hero)) {
-                if (FocusButton("Уехать всем, кто у машины", buttonStyle, () => e.DriveAway(false))) e.DriveAway(false);
-                if (FocusButton("Уехать одному, бросив остальных", buttonStyle, () => e.DriveAway(true))) e.DriveAway(true);
-            }
-            if (tradePartner != null) {
-                GUILayout.Space(6);
-                GUILayout.Label("<b>Обмен с " + tradePartner.def.name + "</b>", labelStyle);
-                GUILayout.Label("Отдать (" + hero.def.name + " → " + tradePartner.def.name + "):", labelStyle);
-                foreach (Card card in hero.items.ToList()) {
-                    Card item = card;
-                    if (FocusButton("→ " + item.Title, smallButtonStyle, () => e.Give(hero, tradePartner, item))) e.Give(hero, tradePartner, item);
-                }
-                GUILayout.Label("Взять:", labelStyle);
-                foreach (Card card in tradePartner.items.ToList()) {
-                    Card item = card;
-                    if (FocusButton("← " + item.Title, smallButtonStyle, () => e.Give(tradePartner, hero, item))) e.Give(tradePartner, hero, item);
-                }
-                if (FocusButton("Закрыть обмен", smallButtonStyle, () => tradePartner = null)) tradePartner = null;
-            } else {
-                GUILayout.Label("Обмен вещами: в свой ход нажмите на соседнего героя.", hintStyle);
-            }
-        }
-
-        private static string DirectionName(Side side) {
-            switch (side) {
-                case Side.North: return "север";
-                case Side.East: return "восток";
-                case Side.South: return "юг";
-                default: return "запад";
-            }
-        }
-
-        private void DrawHeroes(GameEngine e) {
-            GUILayout.Space(8);
-            foreach (Player player in e.players) {
-                GUILayout.Label("<b>" + player.name + "</b>" + (player.IsAlive ? "" : " — за монстров"), labelStyle);
-                foreach (Hero hero in player.heroes) {
-                    GUILayout.BeginHorizontal();
-                    if (hero.alive) {
-                        GUILayout.Label((hero == e.activeHero ? "▶ " : "") + hero.def.name, labelStyle, GUILayout.Width(80));
-                        GUILayout.Label(hero.lives + "/" + hero.def.lives + " жизней", labelStyle, GUILayout.Width(110));
-                        foreach (Card card in hero.items) {
-                            GUILayout.Label(new GUIContent(Art.Texture(ItemIcon(card.kind))), iconStyle);
-                        }
-                    } else {
-                        GUILayout.Label(hero.def.name + " — погиб", labelStyle);
-                    }
-                    GUILayout.EndHorizontal();
-                }
-            }
-            Hero key = e.players.SelectMany(p => p.heroes).FirstOrDefault(h => h.alive && h.Has(CardKind.Key));
-            Hero canister = e.players.SelectMany(p => p.heroes).FirstOrDefault(h => h.alive && h.Has(CardKind.Canister));
-            string keyStatus = key != null ? "у " + key.def.name : OnBoard(CardKind.Key) ? "лежит на поле" : "ещё не найден";
-            string canisterStatus = canister != null ? "у " + canister.def.name : OnBoard(CardKind.Canister) ? "лежит на поле" : "ещё не найдена";
-            GUILayout.Space(4);
-            GUILayout.Label("<b>Ключ:</b> " + keyStatus + " · <b>Канистра:</b> " + canisterStatus, labelStyle);
-        }
-
-        private void DrawLog(GameEngine e) {
-            GUILayout.Space(4);
-            logScroll = GUILayout.BeginScrollView(logScroll, GUILayout.Height(150));
-            foreach (string line in e.log.Skip(System.Math.Max(0, e.log.Count - 40))) {
-                GUILayout.Label(line, logStyle);
-            }
-            GUILayout.EndScrollView();
-        }
-
-        private bool OnBoard(CardKind kind) {
-            return engine.board.cells.Any(c => c.loot.Any(card => card.kind == kind));
-        }
-
-        /// <summary>Что находится на клетке под курсором.</summary>
-        private void DrawCellHint(GameEngine e) {
-            if (hoveredCell == null) return;
-            Cell cell = hoveredCell;
-            var parts = new List<string>();
-            if (cell.isStart) parts.Add("старт");
-            if (cell.isCar) parts.Add("машина: с ключом и канистрой здесь можно уехать");
-            if (cell.HasClosedCard) parts.Add("закрытая карточка — встаньте, чтобы открыть");
-            if (cell.monster != null) parts.Add("монстр: " + cell.monster.name + " (ходит на " + cell.monster.stepBonus + ")");
-            foreach (Hero hero in cell.heroes.Where(h => h.alive)) {
-                parts.Add(hero.def.name + " (" + hero.owner.name + "), жизней " + hero.lives +
-                    (hero.items.Count > 0 ? ", вещи: " + string.Join(", ", hero.items.Select(c => c.Title)) : ""));
-            }
-            if (cell.HasLoot) parts.Add("на клетке лежит: " + string.Join(", ", cell.loot.Select(c => c.Title)));
-            for (int s = 0; s < 4; s++) {
-                if (cell.openings[s] != Opening.None && cell.openings[s] != Opening.Wall) {
-                    parts.Add(GameEngine.OpeningName(cell.openings[s]) + " на " + DirectionName((Side)s) + (cell.boarded[s] ? " — заколочено" : ""));
-                }
-            }
-            if (highlightPaths != null && highlightPaths.ContainsKey(cell)) {
-                parts.Add("можно дойти за " + (highlightPaths[cell].Length - 1) + " шагов");
-            }
-            GUILayout.Label("<b>Клетка " + (cell.x + 1) + "," + (cell.y + 1) + ":</b> " + string.Join("; ", parts), hintStyle);
         }
     }
 }

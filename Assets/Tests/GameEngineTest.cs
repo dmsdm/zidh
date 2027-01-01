@@ -45,6 +45,148 @@ namespace Tests {
         }
 
         [Test]
+        public void CanNailBoardAfterSafeMoveBeforeTurnEnds() {
+            ClearCards();
+            Side side = Side.North;
+            Cell from = null, to = null;
+            foreach (Cell c in engine.board.cells) {
+                for (int s = 0; s < 4; s++) {
+                    Cell n = engine.board.Neighbour(c, (Side)s);
+                    if (n == null || c.openings[s] != Opening.Door) continue;
+                    if (c.heroes.Count > 0 || n.heroes.Count > 0 || n.monster != null) continue;
+                    c.card = null;
+                    n.card = null;
+                    c.loot.Clear();
+                    n.loot.Clear();
+                    if (engine.board.CanPass(c, (Side)s)) {
+                        from = c;
+                        to = n;
+                        side = (Side)s;
+                        break;
+                    }
+                }
+                if (from != null) break;
+            }
+            Assert.IsNotNull(from, "не нашли свободную дверь");
+            Hero hero = Hero0;
+            hero.cell.heroes.Remove(hero);
+            hero.cell = from;
+            from.heroes.Add(hero);
+            hero.items.Add(new Card(CardKind.Boards));
+            hero.items.Add(new Card(CardKind.Boards));
+
+            engine.Spin();
+            engine.lastRoll = 1;
+            Assert.IsTrue(engine.Reachable(hero).ContainsKey(to), "дверь должна быть достижима за 1 шаг");
+            engine.MoveHeroTo(to);
+
+            Assert.AreEqual(Phase.AfterMove, engine.phase, "после хода должна быть возможность заколотить дверь за собой");
+            Assert.AreEqual(engine.players[0], engine.current, "ход ещё не передан другому игроку");
+            Assert.IsTrue(engine.board.CanPass(to, side.Opposite()), "до забивания проход свободен");
+            engine.NailBoard(side.Opposite());
+            Assert.IsFalse(engine.board.CanPass(to, side.Opposite()), "после забивания дверь закрыта");
+            if (engine.phase == Phase.AfterMove) engine.FinishMove();
+            Assert.AreNotEqual(Phase.AfterMove, engine.phase);
+        }
+
+        [Test]
+        public void BoardsPickedUpFromCardAlsoOfferNailingBeforeTurnEnds() {
+            ClearCards();
+            Cell from = null, to = null;
+            foreach (Cell c in engine.board.cells) {
+                if (c.monster != null || c.heroes.Count > 0) continue;
+                bool hasBoardableOpening = Enumerable.Range(0, 4).Any(s =>
+                    (c.openings[s] == Opening.Door || c.openings[s] == Opening.Window) && !c.boarded[s]);
+                if (!hasBoardableOpening) continue;
+                foreach (Side fs in System.Enum.GetValues(typeof(Side))) {
+                    Cell n = engine.board.Neighbour(c, fs);
+                    if (n == null || n.monster != null || n.heroes.Count > 0) continue;
+                    if (engine.board.CanPass(n, Board.SideBetween(n, c))) {
+                        from = n;
+                        to = c;
+                        break;
+                    }
+                }
+                if (from != null) break;
+            }
+            Assert.IsNotNull(from, "не нашли клетку с дверью рядом со свободной соседкой");
+            Hero hero = Hero0;
+            hero.cell.heroes.Remove(hero);
+            hero.cell = from;
+            from.heroes.Add(hero);
+            to.card = new Card(CardKind.Boards);
+            to.loot.Clear();
+            hero.items.Clear();
+
+            engine.Spin();
+            engine.lastRoll = 1;
+            Assert.IsTrue(engine.Reachable(hero).ContainsKey(to), "клетка с картой досок должна быть достижима");
+            engine.MoveHeroTo(to);
+
+            Assert.IsTrue(hero.Has(CardKind.Boards), "доски подняты с карточки");
+            Assert.AreEqual(Phase.AfterMove, engine.phase, "после подбора досок должна быть возможность ими воспользоваться до конца хода");
+        }
+
+        [Test]
+        public void FoundHeroAppearsOnCardCellInsteadOfStart() {
+            ClearCards();
+            Cell to = engine.board.cells.First(c => c.monster == null && c.heroes.Count == 0 &&
+                engine.board.Neighbour(c, Side.South) != null);
+            Hero hero = Hero0;
+            hero.cell.heroes.Remove(hero);
+            Cell from = null;
+            foreach (Side s in System.Enum.GetValues(typeof(Side))) {
+                Cell n = engine.board.Neighbour(to, s);
+                if (n != null && n.monster == null && n.heroes.Count == 0 && engine.board.CanPass(n, s.Opposite())) {
+                    from = n;
+                    break;
+                }
+            }
+            Assert.IsNotNull(from);
+            hero.cell = from;
+            from.heroes.Add(hero);
+            to.card = new Card(HeroDef.All[4]);
+
+            int before = hero.owner.heroes.Count;
+            engine.Spin();
+            engine.lastRoll = 1;
+            Assert.IsTrue(engine.Reachable(hero).ContainsKey(to));
+            engine.MoveHeroTo(to);
+
+            Assert.AreEqual(before + 1, hero.owner.heroes.Count, "у владельца должен появиться ещё один герой");
+            Hero added = hero.owner.heroes[hero.owner.heroes.Count - 1];
+            Assert.AreEqual(to, added.cell, "новый герой должен появиться на клетке, где найдена его карточка");
+            Assert.IsTrue(to.heroes.Contains(added));
+        }
+
+        [Test]
+        public void MedkitUsedAutomaticallyWhenLivesRunOut() {
+            GameEngine found = null;
+            Hero survivor = null;
+            for (int seed = 1; seed < 500 && found == null; seed++) {
+                var candidate = new GameEngine(2, seed);
+                foreach (Cell c in candidate.board.cells) c.card = null;
+                candidate.board[3, 1].card = new Card(CardKind.Zombie);
+                candidate.Spin();
+                candidate.lastRoll = 1;
+                candidate.MoveHeroTo(candidate.board[3, 1]);
+                Hero hero = candidate.players[0].heroes[0];
+                hero.items.Clear();
+                hero.items.Add(new Card(CardKind.Medkit));
+                hero.lives = 1;
+                candidate.BattleSpin();
+                if (candidate.lastSector == Sector.Bite) {
+                    found = candidate;
+                    survivor = hero;
+                }
+            }
+            Assert.IsNotNull(found, "не нашли seed для укуса");
+            Assert.IsTrue(survivor.alive, "аптечка должна спасти героя при смертельном укусе");
+            Assert.Greater(survivor.lives, 0);
+            Assert.IsFalse(survivor.Has(CardKind.Medkit), "аптечка должна быть потрачена");
+        }
+
+        [Test]
         public void MonstersMoveAndChaseHeroesWithoutDeadPlayers() {
             ClearCards();
             Cell start = engine.board.startCell;
